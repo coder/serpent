@@ -1,0 +1,2 @@
+# reason: JSON Schema cannot check that a string is a valid RE2 expression.
+filter: "("

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "endpoint": {
+      "format": "uri-reference",
+      "title": "Endpoint",
+      "type": "string"
+    },
+    "filter": {
+      "format": "regex",
+      "title": "Filter",
+      "type": "string"
+    },
+    "listen": {
+      "pattern": "^(?:\\[[^\\[\\]]*\\]|[^:\\[\\]]*):[^:\\[\\]]*$",
+      "title": "Listen",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

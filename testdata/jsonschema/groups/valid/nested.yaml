@@ -1,0 +1,5 @@
+verbose: true
+server:
+  address: ":8080"
+  tls:
+    certFile: /etc/cert.pem

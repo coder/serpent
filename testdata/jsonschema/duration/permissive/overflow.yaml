@@ -1,0 +1,2 @@
+# reason: the schema pattern cannot bound magnitude; this overflows int64 nanoseconds.
+timeout: 99999999999999999999h

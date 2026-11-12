@@ -1,0 +1,2 @@
+# reason: serpent drops group keys before checking for unknown options, so a null group value is silently ignored.
+server:

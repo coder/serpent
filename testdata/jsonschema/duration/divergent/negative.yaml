@@ -1,0 +1,2 @@
+# reason: time.ParseDuration accepts a sign; the schema pattern does not.
+timeout: -5m

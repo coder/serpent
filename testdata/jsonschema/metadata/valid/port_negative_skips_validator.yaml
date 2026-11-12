@@ -1,0 +1,2 @@
+# quirk: Validator.UnmarshalYAML decodes without running the validate func, so serpent accepts this.
+port: -1

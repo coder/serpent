@@ -1,0 +1,2 @@
+# reason: a YAML null is applied as Set(""), which String accepts.
+name:
