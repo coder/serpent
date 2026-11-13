@@ -1,8 +1,10 @@
 package serpent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mitchellh/go-wordwrap"
@@ -154,9 +156,65 @@ func (optSet *OptionSet) MarshalYAML() (any, error) {
 	return &root, nil
 }
 
+// YAMLError is a config error tied to a position in a YAML document.
+// Error returns the underlying message unchanged.
+type YAMLError struct {
+	// Path is the dotted YAML path, including groups, e.g. "server.tls.certFile".
+	Path   string
+	Line   int
+	Column int
+	Err    error
+}
+
+func (e *YAMLError) Error() string { return e.Err.Error() }
+
+func (e *YAMLError) Unwrap() error { return e.Err }
+
+// YAMLErrors returns every YAMLError in err, following wrapped and joined
+// errors, in the order they appear.
+func YAMLErrors(err error) []*YAMLError {
+	switch e := err.(type) {
+	case nil:
+		return nil
+	case *YAMLError:
+		return []*YAMLError{e}
+	case interface{ Unwrap() []error }:
+		var out []*YAMLError
+		for _, inner := range e.Unwrap() {
+			out = append(out, YAMLErrors(inner)...)
+		}
+		return out
+	case interface{ Unwrap() error }:
+		return YAMLErrors(e.Unwrap())
+	default:
+		return nil
+	}
+}
+
+func joinYAMLErrors(yerrs []*YAMLError) error {
+	slices.SortStableFunc(yerrs, func(a, b *YAMLError) int {
+		return cmp.Or(
+			cmp.Compare(a.Line, b.Line),
+			cmp.Compare(a.Column, b.Column),
+			cmp.Compare(a.Path, b.Path),
+		)
+	})
+	errs := make([]error, len(yerrs))
+	for i, ye := range yerrs {
+		errs[i] = ye
+	}
+	return errors.Join(errs...)
+}
+
+// yamlEntry is a mapping entry's key and value nodes.
+type yamlEntry struct {
+	key   *yaml.Node
+	value *yaml.Node
+}
+
 // mapYAMLNodes converts parent into a map with keys of form "group.subgroup.option"
 // and values as the corresponding YAML nodes.
-func mapYAMLNodes(parent *yaml.Node) (map[string]*yaml.Node, error) {
+func mapYAMLNodes(parent *yaml.Node) (map[string]yamlEntry, error) {
 	if parent.Kind != yaml.MappingNode {
 		return nil, xerrors.Errorf("expected mapping node, got type %v", parent.Kind)
 	}
@@ -164,9 +222,9 @@ func mapYAMLNodes(parent *yaml.Node) (map[string]*yaml.Node, error) {
 		return nil, xerrors.Errorf("expected an even number of k/v pairs, got %d", len(parent.Content))
 	}
 	var (
-		key  string
-		m    = make(map[string]*yaml.Node, len(parent.Content)/2)
-		merr error
+		keyNode *yaml.Node
+		m       = make(map[string]yamlEntry, len(parent.Content)/2)
+		merr    error
 	)
 	for i, child := range parent.Content {
 		if i%2 == 0 {
@@ -175,14 +233,15 @@ func mapYAMLNodes(parent *yaml.Node) (map[string]*yaml.Node, error) {
 				// if we don't know to expect a key or a value.
 				return nil, xerrors.Errorf("expected scalar node for key, got type %v", child.Kind)
 			}
-			key = child.Value
+			keyNode = child
 			continue
 		}
+		key := keyNode.Value
 
 		// We don't know if this is a grouped simple option or complex option,
 		// so we store both "key" and "group.key". Since we're storing pointers,
 		// the additional memory is of little concern.
-		m[key] = child
+		m[key] = yamlEntry{key: keyNode, value: child}
 		if child.Kind != yaml.MappingNode {
 			continue
 		}
@@ -245,7 +304,7 @@ func (optSet *OptionSet) UnmarshalYAML(rootNode *yaml.Node) error {
 
 	matchedNodes := make(map[string]*yaml.Node, len(yamlNodes))
 
-	var merr error
+	var yerrs []*YAMLError
 	for i := range *optSet {
 		opt := &(*optSet)[i]
 		if opt.YAML == "" {
@@ -265,17 +324,22 @@ func (optSet *OptionSet) UnmarshalYAML(rootNode *yaml.Node) error {
 		}
 
 		key := strings.Join(append(group, opt.YAML), ".")
-		node, ok := yamlNodes[key]
+		entry, ok := yamlNodes[key]
 		if !ok {
 			continue
 		}
 
-		matchedNodes[key] = node
+		matchedNodes[key] = entry.value
 		if opt.ValueSource != ValueSourceNone {
 			continue
 		}
-		if err := opt.setFromYAMLNode(node); err != nil {
-			merr = errors.Join(merr, xerrors.Errorf("setting %q: %w", opt.YAML, err))
+		if err := opt.setFromYAMLNode(entry.value); err != nil {
+			yerrs = append(yerrs, &YAMLError{
+				Path:   key,
+				Line:   entry.value.Line,
+				Column: entry.value.Column,
+				Err:    xerrors.Errorf("setting %q: %w", opt.YAML, err),
+			})
 		}
 	}
 
@@ -293,9 +357,14 @@ func (optSet *OptionSet) UnmarshalYAML(rootNode *yaml.Node) error {
 			}
 		}
 	}
-	for k := range yamlNodes {
-		merr = errors.Join(merr, xerrors.Errorf("unknown option %q", k))
+	for k, entry := range yamlNodes {
+		yerrs = append(yerrs, &YAMLError{
+			Path:   k,
+			Line:   entry.key.Line,
+			Column: entry.key.Column,
+			Err:    xerrors.Errorf("unknown option %q", k),
+		})
 	}
 
-	return merr
+	return joinYAMLErrors(yerrs)
 }

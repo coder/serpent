@@ -2,6 +2,7 @@ package serpent_test
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"testing"
 
@@ -422,4 +423,54 @@ func compareOptionsExceptValues(t *testing.T, exp, found serpent.Option) {
 	require.Equalf(t, exp.Group, found.Group, "option group %q", exp.Name)
 	// UseInstead is the same comparison problem, just check the length
 	require.Equalf(t, len(exp.UseInstead), len(found.UseInstead), "option use instead %q", exp.Name)
+}
+
+func TestOptionSet_JsonValidate(t *testing.T) {
+	t.Parallel()
+
+	errEmpty := errors.New("must not be empty")
+	tokenOptions := func(v *string) serpent.OptionSet {
+		return serpent.OptionSet{{
+			Name: "Token",
+			Value: serpent.Validate(serpent.StringOf(v), func(s *serpent.String) error {
+				if s.Value() == "" {
+					return errEmpty
+				}
+				return nil
+			}),
+		}}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		data    string
+		want    string
+		wantErr error
+	}{
+		{name: "RejectsInvalidSetValue", data: `[{"name":"Token","value":"","value_source":"yaml"}]`, wantErr: errEmpty},
+		{name: "AcceptsValidSetValue", data: `[{"name":"Token","value":"abc","value_source":"flag"}]`, want: "abc"},
+		{name: "SkipsUnsetValue", data: `[{"name":"Token","value":""}]`, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var token string
+			opts := tokenOptions(&token)
+			err := json.Unmarshal([]byte(tc.data), &opts)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, token)
+		})
+	}
+
+	t.Run("UnsetRoundTrip", func(t *testing.T) {
+		t.Parallel()
+		var src, dst string
+		data, err := json.Marshal(tokenOptions(&src))
+		require.NoError(t, err)
+		opts := tokenOptions(&dst)
+		require.NoError(t, json.Unmarshal(data, &opts))
+	})
 }

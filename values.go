@@ -47,13 +47,14 @@ func (i *Validator[T]) Set(input string) error {
 	if err != nil {
 		return err
 	}
-	if i.validate != nil {
-		err = i.validate(i.Value)
-		if err != nil {
-			return err
-		}
+	return i.runValidate()
+}
+
+func (i *Validator[T]) runValidate() error {
+	if i.validate == nil {
+		return nil
 	}
-	return nil
+	return i.validate(i.Value)
 }
 
 func (i *Validator[T]) Type() string {
@@ -69,13 +70,19 @@ func (i *Validator[T]) MarshalYAML() (interface{}, error) {
 }
 
 func (i *Validator[T]) UnmarshalYAML(n *yaml.Node) error {
-	return n.Decode(i.Value)
+	if err := n.Decode(i.Value); err != nil {
+		return err
+	}
+	return i.runValidate()
 }
 
 func (i *Validator[T]) MarshalJSON() ([]byte, error) {
 	return json.Marshal(i.Value)
 }
 
+// UnmarshalJSON does not run the validate func: OptionSet JSON includes unset
+// options with zero values. OptionSet.UnmarshalJSON validates options that
+// have a value source.
 func (i *Validator[T]) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, i.Value)
 }
@@ -642,8 +649,12 @@ func (*YAMLConfigPath) Type() string {
 	return "yaml-config-path"
 }
 
-var _ pflag.SliceValue = (*EnumArray)(nil)
-var _ pflag.Value = (*EnumArray)(nil)
+var (
+	_ pflag.SliceValue = (*EnumArray)(nil)
+	_ pflag.Value      = (*EnumArray)(nil)
+	_ yaml.Marshaler   = (*EnumArray)(nil)
+	_ yaml.Unmarshaler = (*EnumArray)(nil)
+)
 
 type EnumArray struct {
 	Choices []string
@@ -705,6 +716,33 @@ func (e *EnumArray) String() string {
 
 func (e *EnumArray) Type() string {
 	return fmt.Sprintf("enum-array[%v]", strings.Join(e.Choices, "\\|"))
+}
+
+func (e *EnumArray) MarshalYAML() (interface{}, error) {
+	seq := yaml.Node{Kind: yaml.SequenceNode}
+	for _, v := range *e.Value {
+		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: v})
+	}
+	return seq, nil
+}
+
+func (e *EnumArray) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		return e.Set(n.Value)
+	case yaml.SequenceNode:
+		var ss []string
+		if err := n.Decode(&ss); err != nil {
+			return err
+		}
+		if len(ss) == 0 {
+			*e.Value = nil
+			return nil
+		}
+		return e.Replace(ss)
+	default:
+		return xerrors.Errorf("unexpected node kind %v for %s", n.Kind, e.Type())
+	}
 }
 
 func EnumArrayOf(v *[]string, choices ...string) *EnumArray {

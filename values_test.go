@@ -1,10 +1,12 @@
 package serpent_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	serpent "github.com/coder/serpent"
 )
@@ -140,4 +142,113 @@ func TestDurationOf(t *testing.T) {
 	newVal := 10 * time.Minute
 	*d = serpent.Duration(newVal)
 	require.Equal(t, newVal, time.Duration(td))
+}
+
+var errMustBePositive = errors.New("must be positive")
+
+func positiveInt64(v *int64) *serpent.Validator[*serpent.Int64] {
+	return serpent.Validate(serpent.Int64Of(v), func(i *serpent.Int64) error {
+		if i.Value() <= 0 {
+			return errMustBePositive
+		}
+		return nil
+	})
+}
+
+func applyYAML(t *testing.T, opts serpent.OptionSet, doc string) error {
+	t.Helper()
+	var n yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(doc), &n))
+	return opts.UnmarshalYAML(&n)
+}
+
+func TestValidator_YAML(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		doc           string
+		want          int64
+		wantValidator bool
+		wantErr       bool
+	}{
+		{name: "Valid", doc: "port: 8080", want: 8080},
+		{name: "RejectedByValidator", doc: "port: -1", wantErr: true, wantValidator: true},
+		{name: "ZeroRejectedByValidator", doc: "port: 0", wantErr: true, wantValidator: true},
+		{name: "Malformed", doc: "port: abc", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var port int64
+			opts := serpent.OptionSet{{Name: "Port", YAML: "port", Value: positiveInt64(&port)}}
+
+			err := applyYAML(t, opts, tc.doc)
+			switch {
+			case tc.wantValidator:
+				require.ErrorIs(t, err, errMustBePositive)
+			case tc.wantErr:
+				require.Error(t, err)
+				require.NotErrorIs(t, err, errMustBePositive)
+			default:
+				require.NoError(t, err)
+				require.Equal(t, tc.want, port)
+			}
+		})
+	}
+}
+
+func TestEnumArray_YAML(t *testing.T) {
+	t.Parallel()
+
+	choices := []string{"debug", "info"}
+	levelsOption := func(v *[]string) serpent.OptionSet {
+		return serpent.OptionSet{{Name: "Levels", YAML: "levels", Value: serpent.EnumArrayOf(v, choices...)}}
+	}
+
+	for _, tc := range []struct {
+		name        string
+		initial     []string
+		doc         string
+		want        []string
+		wantErr     bool
+		errContains string
+	}{
+		{name: "Sequence", doc: "levels: [debug, info]", want: []string{"debug", "info"}},
+		{name: "SequenceKeepsCase", doc: "levels: [DEBUG]", want: []string{"DEBUG"}},
+		{name: "SequenceReplacesExisting", initial: []string{"info"}, doc: "levels: [debug]", want: []string{"debug"}},
+		{name: "EmptySequence", initial: []string{"info"}, doc: "levels: []", want: nil},
+		{name: "CSVScalar", doc: "levels: debug,info", want: []string{"debug", "info"}},
+		{name: "Null", doc: "levels:", want: nil},
+		{name: "UnknownChoice", doc: "levels: [trace]", wantErr: true, errContains: "invalid choice"},
+		{name: "Mapping", doc: "levels: {a: b}", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := tc.initial
+			err := applyYAML(t, levelsOption(&got), tc.doc)
+			if tc.wantErr {
+				require.Error(t, err)
+				if tc.errContains != "" {
+					require.ErrorContains(t, err, tc.errContains)
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("RoundTrip", func(t *testing.T) {
+		t.Parallel()
+		src := []string{"debug", "info"}
+		opts := levelsOption(&src)
+		node, err := opts.MarshalYAML()
+		require.NoError(t, err)
+		doc, err := yaml.Marshal(node)
+		require.NoError(t, err)
+
+		var dst []string
+		require.NoError(t, applyYAML(t, levelsOption(&dst), string(doc)), "doc:\n%s", doc)
+		require.Equal(t, src, dst)
+	})
 }

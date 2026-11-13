@@ -88,6 +88,12 @@ type Option struct {
 	CompletionHandler CompletionHandlerFunc `json:"-"`
 }
 
+// validatable is implemented by values that check their contents after
+// being decoded without Set, e.g. Validator.
+type validatable interface {
+	runValidate() error
+}
+
 // optionNoMethods is just a wrapper around Option so we can defer to the
 // default json.Unmarshaler behavior.
 type optionNoMethods Option
@@ -169,6 +175,11 @@ OptionSetDecodeLoop:
 					err := json.Unmarshal(jValue, &(*optSet)[optIndex].Value)
 					if err != nil {
 						return xerrors.Errorf("decode option %q value: %w", have.Name, err)
+					}
+					if v, ok := (*optSet)[optIndex].Value.(validatable); ok && opt.ValueSource != ValueSourceNone {
+						if err := v.runValidate(); err != nil {
+							return xerrors.Errorf("validate option %q value: %w", have.Name, err)
+						}
 					}
 					// Set the opt's value
 					opt.Value = (*optSet)[optIndex].Value

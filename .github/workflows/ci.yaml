@@ -37,3 +37,16 @@ jobs:
           go-version-file: go.mod
       - name: govulncheck
         run: make vuln
+
+  compat-coder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: coder/coder
+          path: coder
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: coder/go.mod
+      - name: compat-coder
+        run: make compat-coder CODER_DIR=coder
