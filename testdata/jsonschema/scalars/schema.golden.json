@@ -13,7 +13,10 @@
     "name": {
       "description": "Display name.",
       "title": "Name",
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "ratio": {
       "title": "Ratio",

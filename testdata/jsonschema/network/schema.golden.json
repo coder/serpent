@@ -5,12 +5,18 @@
     "endpoint": {
       "format": "uri-reference",
       "title": "Endpoint",
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "filter": {
       "format": "regex",
       "title": "Filter",
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "listen": {
       "pattern": "^(?:\\[[^\\[\\]]*\\]|[^:\\[\\]]*):[^:\\[\\]]*$",

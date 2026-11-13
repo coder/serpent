@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
@@ -25,6 +26,8 @@ const (
 	fixtureReasonTag  = "# reason:"
 	schemaResourceURL = "mem:///schema.json"
 )
+
+const expectedErrorsExt = ".errors"
 
 var updateGoldenSchemas = flag.Bool("update", false, "rewrite golden JSON Schema fixtures from generator output")
 
@@ -55,9 +58,8 @@ type schemaCase struct {
 	name string
 	// options returns a fresh OptionSet with unshared values on every call.
 	options func() serpent.OptionSet
-	// unloadableDefaultsReason is set when serpent cannot load the config it
-	// writes for its own unset values via MarshalYAML.
-	unloadableDefaultsReason string
+	// unloadableDefaultsReason the reason serpent cannot load the config it would need default values to MarshalYAML.
+	unloadableDefaultsReason map[string]string
 }
 
 var errPortNotPositive = errors.New("port must be positive")
@@ -76,8 +78,7 @@ func schemaCases() []schemaCase {
 			},
 		},
 		{
-			name:                     "arrays",
-			unloadableDefaultsReason: "EnumArray has no MarshalYAML, so its Go struct fields are written as a mapping.",
+			name: "arrays",
 			options: func() serpent.OptionSet {
 				return serpent.OptionSet{
 					{Name: "Names", YAML: "names", Value: new(serpent.StringArray)},
@@ -87,7 +88,7 @@ func schemaCases() []schemaCase {
 		},
 		{
 			name:                     "enum",
-			unloadableDefaultsReason: "an unset Enum is written as null, which is not one of its choices.",
+			unloadableDefaultsReason: map[string]string{"level": "an unset Enum is not one of its choices"},
 			options: func() serpent.OptionSet {
 				return serpent.OptionSet{
 					{Name: "Level", YAML: "level", Value: serpent.EnumOf(new(string), "debug", "info", "warn")},
@@ -104,7 +105,7 @@ func schemaCases() []schemaCase {
 		},
 		{
 			name:                     "network",
-			unloadableDefaultsReason: "an unset HostPort is written as null, and HostPort.Set rejects an empty value.",
+			unloadableDefaultsReason: map[string]string{"listen": "HostPort rejects an empty value"},
 			options: func() serpent.OptionSet {
 				return serpent.OptionSet{
 					{Name: "Endpoint", YAML: "endpoint", Value: serpent.URLOf(new(url.URL))},
@@ -233,6 +234,106 @@ func TestJSONSchemaFixtures_Layout(t *testing.T) {
 	}
 }
 
+func TestJSONSchemaFixtures_NoOrphanExpectedErrors(t *testing.T) {
+	t.Parallel()
+	sidecars, err := filepath.Glob(filepath.Join(schemaFixtureRoot, "*", "*", "*"+expectedErrorsExt))
+	require.NoError(t, err)
+	for _, sc := range sidecars {
+		_, err := os.Stat(strings.TrimSuffix(sc, expectedErrorsExt))
+		require.NoError(t, err, "%s has no matching fixture", sc)
+		require.Equal(t, "invalid", filepath.Base(filepath.Dir(sc)), "%s must live in invalid/", sc)
+	}
+}
+
+func expectedErrorPaths(t *testing.T, d fixtureDoc) []string {
+	t.Helper()
+	content, err := os.ReadFile(d.path + expectedErrorsExt)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	paths := strings.Fields(string(content))
+	require.NotEmpty(t, paths, "empty diagnostic expectations: %s", d.path)
+	return sortedUnique(paths)
+}
+
+// A missing sidecar leaves rejection mandatory but does not constrain diagnostics.
+func expectedErrorPathsForInvalid(t *testing.T, d fixtureDoc) []string {
+	t.Helper()
+	if d.category.dir != "invalid" {
+		return nil
+	}
+	return expectedErrorPaths(t, d)
+}
+
+func sortedUnique(ss []string) []string {
+	out := slices.Clone(ss)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// serpentErrorPaths returns the YAML path of every error serpent reported. It
+// uses the public diagnostic API without constraining error wrapping.
+func serpentErrorPaths(t *testing.T, err error) []string {
+	t.Helper()
+	yerrs := serpent.YAMLErrors(err)
+	require.NotEmpty(t, yerrs, "expected YAML diagnostics: %v", err)
+	paths := make([]string, 0, len(yerrs))
+	for _, ye := range yerrs {
+		paths = append(paths, ye.Path)
+	}
+	return sortedUnique(paths)
+}
+
+// schemaErrorPaths returns the option or unknown-key path of every leaf
+// schema violation. Violations inside an option's value (e.g. a Struct
+// element) are attributed to the option, matching serpent.
+func schemaErrorPaths(t *testing.T, err error, optionPaths []string) []string {
+	t.Helper()
+	var verr *jsonschema.ValidationError
+	require.ErrorAs(t, err, &verr)
+
+	var paths []string
+	var walk func(*jsonschema.ValidationError)
+	walk = func(e *jsonschema.ValidationError) {
+		if len(e.Causes) > 0 {
+			for _, c := range e.Causes {
+				walk(c)
+			}
+			return
+		}
+		if ap, ok := e.ErrorKind.(*kind.AdditionalProperties); ok {
+			for _, prop := range ap.Properties {
+				paths = append(paths, strings.Join(append(slices.Clone(e.InstanceLocation), prop), "."))
+			}
+			return
+		}
+		paths = append(paths, attributeToOption(e.InstanceLocation, optionPaths))
+	}
+	walk(verr)
+	return sortedUnique(paths)
+}
+
+func attributeToOption(location []string, optionPaths []string) string {
+	for i := 1; i <= len(location); i++ {
+		prefix := strings.Join(location[:i], ".")
+		if slices.Contains(optionPaths, prefix) {
+			return prefix
+		}
+	}
+	return strings.Join(location, ".")
+}
+
+func yamlOptionPaths(opts serpent.OptionSet) []string {
+	var paths []string
+	for _, o := range opts {
+		if p := o.YAMLPath(); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
 // TestJSONSchemaFixtures_SerpentVerdict pins serpent's current config parsing
 // behavior to the fixture corpus, independent of any schema.
 func TestJSONSchemaFixtures_SerpentVerdict(t *testing.T) {
@@ -247,8 +348,11 @@ func TestJSONSchemaFixtures_SerpentVerdict(t *testing.T) {
 					err := loadWithSerpent(tc.options(), d.content)
 					if d.category.serpentAccepts {
 						require.NoError(t, err, "serpent should accept this document")
-					} else {
-						require.Error(t, err, "serpent should reject this document")
+						return
+					}
+					require.Error(t, err, "serpent should reject this document")
+					if paths := expectedErrorPathsForInvalid(t, d); paths != nil {
+						require.Equal(t, paths, serpentErrorPaths(t, err), "serpent error paths")
 					}
 				})
 			}
@@ -295,17 +399,17 @@ func TestJSONSchemaFixtures_CompilerRejectsInvalidSchema(t *testing.T) {
 	require.Error(t, err, "metaschema validation must be active for golden checks to mean anything")
 }
 
-// TestJSONSchemaFixtures_GoldenVerdict checks that every reviewed golden schema
+// TestJSONSchemaFixtures_GeneratedVerdict checks that every generated schema
 // is a valid 2020-12 schema and classifies the fixture corpus as expected.
-func TestJSONSchemaFixtures_GoldenVerdict(t *testing.T) {
+func TestJSONSchemaFixtures_GeneratedVerdict(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range schemaCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			golden, err := os.ReadFile(goldenSchemaPath(tc.name))
+			generated, err := tc.options().JSONSchema()
 			require.NoError(t, err)
-			sch, err := compileSchema(t, golden)
+			sch, err := compileSchema(t, marshalSchemaForGolden(t, generated))
 			require.NoError(t, err)
 
 			for _, d := range loadFixtureDocs(t, tc.name) {
@@ -314,8 +418,12 @@ func TestJSONSchemaFixtures_GoldenVerdict(t *testing.T) {
 					err := validateWithSchema(t, sch, d.content)
 					if d.category.schemaAccepts {
 						require.NoError(t, err, "schema should accept this document")
-					} else {
-						require.Error(t, err, "schema should reject this document")
+						return
+					}
+					require.Error(t, err, "schema should reject this document")
+					if paths := expectedErrorPathsForInvalid(t, d); paths != nil {
+						optionPaths := yamlOptionPaths(tc.options())
+						require.Equal(t, paths, schemaErrorPaths(t, err, optionPaths), "schema error paths")
 					}
 				})
 			}
@@ -333,12 +441,6 @@ func marshalSchemaForGolden(t *testing.T, schema any) []byte {
 	return buf.Bytes()
 }
 
-// optionSetSchemaGenerator is the API the generator must provide. Asserting it
-// at runtime keeps the fixture tests runnable before the generator exists.
-type optionSetSchemaGenerator interface {
-	JSONSchema() (map[string]any, error)
-}
-
 // TestJSONSchema_Golden requires the generator to reproduce the reviewed
 // golden schemas byte for byte. Run with -update to rewrite them.
 func TestJSONSchema_Golden(t *testing.T) {
@@ -347,10 +449,7 @@ func TestJSONSchema_Golden(t *testing.T) {
 	for _, tc := range schemaCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			gen, ok := any(tc.options()).(optionSetSchemaGenerator)
-			require.True(t, ok, "serpent.OptionSet must implement JSONSchema() (map[string]any, error)")
-
-			schema, err := gen.JSONSchema()
+			schema, err := tc.options().JSONSchema()
 			require.NoError(t, err)
 			got := marshalSchemaForGolden(t, schema)
 
@@ -365,35 +464,46 @@ func TestJSONSchema_Golden(t *testing.T) {
 	}
 }
 
-// TestJSONSchemaFixtures_DefaultsRoundTrip checks that serpent and the golden
-// schema agree on the config serpent writes for its own defaults (MarshalYAML).
+// TestJSONSchemaFixtures_DefaultsRoundTrip checks, one option at a time, that
+// serpent and the generated schema agree on the config serpent writes for its own
+// defaults (MarshalYAML). Checking options separately keeps one unloadable
+// option from masking a schema that rejects another.
 func TestJSONSchemaFixtures_DefaultsRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range schemaCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			generated, err := tc.options().JSONSchema()
+			require.NoError(t, err)
+			sch, err := compileSchema(t, marshalSchemaForGolden(t, generated))
+			require.NoError(t, err)
+
 			opts := tc.options()
 			require.NoError(t, opts.SetDefaults())
-			node, err := opts.MarshalYAML()
-			require.NoError(t, err)
-			doc, err := yaml.Marshal(node)
-			require.NoError(t, err)
+			for _, opt := range opts {
+				path := opt.YAMLPath()
+				if path == "" {
+					continue
+				}
+				t.Run(path, func(t *testing.T) {
+					single := serpent.OptionSet{opt}
+					node, err := single.MarshalYAML()
+					require.NoError(t, err)
+					doc, err := yaml.Marshal(node)
+					require.NoError(t, err)
 
-			golden, err := os.ReadFile(goldenSchemaPath(tc.name))
-			require.NoError(t, err)
-			sch, err := compileSchema(t, golden)
-			require.NoError(t, err)
-
-			serpentErr := loadWithSerpent(tc.options(), doc)
-			schemaErr := validateWithSchema(t, sch, doc)
-			if tc.unloadableDefaultsReason != "" {
-				require.Error(t, serpentErr, "serpent now loads its own output; clear unloadableDefaultsReason:\n%s", doc)
-				require.Error(t, schemaErr, "schema accepts output serpent rejects:\n%s", doc)
-				return
+					serpentErr := loadWithSerpent(tc.options(), doc)
+					schemaErr := validateWithSchema(t, sch, doc)
+					if reason := tc.unloadableDefaultsReason[path]; reason != "" {
+						require.Error(t, serpentErr, "serpent now loads its own output; clear unloadableDefaultsReason:\n%s", doc)
+						require.Error(t, schemaErr, "schema accepts output serpent rejects:\n%s", doc)
+						return
+					}
+					require.NoError(t, serpentErr, "serpent rejects its own output:\n%s", doc)
+					require.NoError(t, schemaErr, "schema rejects serpent output:\n%s", doc)
+				})
 			}
-			require.NoError(t, serpentErr, "serpent rejects its own output:\n%s", doc)
-			require.NoError(t, schemaErr, "schema rejects serpent output:\n%s", doc)
 		})
 	}
 }

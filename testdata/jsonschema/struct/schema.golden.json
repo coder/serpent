@@ -16,7 +16,10 @@
         "type": "object"
       },
       "title": "Kids",
-      "type": "array"
+      "type": [
+        "array",
+        "null"
+      ]
     }
   },
   "type": "object"

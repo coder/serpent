@@ -18,7 +18,10 @@
         "type": "string"
       },
       "title": "Names",
-      "type": "array"
+      "type": [
+        "array",
+        "null"
+      ]
     }
   },
   "type": "object"

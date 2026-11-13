@@ -1,0 +1,2 @@
+# reason: serpent accepts an empty YAML value (k:) for Bool/EnumArray but rejects explicit null; JSON Schema cannot tell them apart, so null is rejected.
+enabled:

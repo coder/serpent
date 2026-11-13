@@ -8,14 +8,20 @@
       "properties": {
         "address": {
           "title": "Address",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "tls": {
           "additionalProperties": false,
           "properties": {
             "certFile": {
               "title": "Cert File",
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "title": "TLS",

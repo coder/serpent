@@ -1,2 +1,0 @@
-# reason: EnumArray has no UnmarshalYAML, so serpent fails to decode a YAML sequence into it.
-levels: [debug, info]

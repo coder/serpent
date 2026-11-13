@@ -1,0 +1,8 @@
+verbose: maybe
+server:
+  address: [x]
+  bogus: 1
+  tls:
+    certFile: {a: b}
+    nope: true
+extra: 1
