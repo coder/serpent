@@ -1,2 +1,0 @@
-# reason: time.ParseDuration accepts fractional units; the schema pattern only allows integers.
-timeout: 1.5h
