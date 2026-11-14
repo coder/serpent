@@ -182,7 +182,6 @@ func schemaValue(v pflag.Value, path string) (map[string]any, pflag.Value) {
 		fresh = new(URL)
 	case *Regexp:
 		s["type"] = []string{"string", "null"}
-		s["format"] = "regex"
 		fresh = new(Regexp)
 	case interface{ schemaType() reflect.Type }:
 		s = schemaReflect(v.schemaType(), path, map[reflect.Type]bool{})

@@ -45,6 +45,16 @@ func TestJSONSchema_PreservesState(t *testing.T) {
 	require.Equal(t, []string{"debug", "info"}, opts[1].Value.(*serpent.Enum).Choices)
 }
 
+func TestJSONSchema_Regexp(t *testing.T) {
+	t.Parallel()
+	opts := serpent.OptionSet{{YAML: "filter", Value: new(serpent.Regexp)}}
+	generated, err := opts.JSONSchema()
+	require.NoError(t, err)
+	filter := generated["properties"].(map[string]any)["filter"].(map[string]any)
+	require.NotContains(t, filter, "format")
+	require.Equal(t, []string{"string", "null"}, filter["type"])
+}
+
 func TestJSONSchema_StructuredValues(t *testing.T) {
 	t.Parallel()
 	// Use an exported inline type, as YAML ignores unexported embedded fields.
