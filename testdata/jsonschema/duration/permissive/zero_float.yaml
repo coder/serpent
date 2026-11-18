@@ -1,0 +1,2 @@
+# reason: JSON Schema treats 0.0 as the integer 0, but serpent receives the text "0.0", which has no unit.
+timeout: 0.0

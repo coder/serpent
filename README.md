@@ -125,6 +125,40 @@ logging:
 JSON is valid YAML, so a `.json` config file works as well.
 `OptionSet.MarshalYAML` produces a commented config populated with current values.
 
+### JSON Schema
+
+`OptionSet.JSONSchema` generates a JSON Schema (Draft 2020-12) describing the YAML config, for editor validation and CI linting:
+
+```go
+schema, err := opts.JSONSchema(serpent.JSONSchemaOptions{
+	ID:          "https://example.com/schema/config.json",
+	Title:       "Example Configuration",
+	Description: "JSON schema for the example configuration file.",
+	Comment:     "https://example.com",
+})
+```
+
+`$schema` and a root `additionalProperties: false` are always emitted. `ID` (`$id`), `Title`, `Description` and `Comment` (`$comment`) are optional and are omitted when empty.
+Set `Strict: true` to return an error instead of logging a warning when an option's type can't be described precisely.
+
+Value types with a shared syntax are emitted once under the root `$defs` and referenced with `$ref`. Only the definitions a schema uses are emitted:
+
+| `$defs` name | Go types | Schema |
+|---|---|---|
+| `duration` | `serpent.Duration` | Go/str2duration pattern (`1h30m`, `2d`, `500ms`), or the integer `0` |
+| `goDuration` | `time.Duration` struct fields | `time.ParseDuration` pattern (no days or weeks) |
+| `hostPort` | `serpent.HostPort` | `net.SplitHostPort` pattern |
+| `url` | `serpent.URL` | `format: uri-reference`, nullable |
+| `goRegexp` | `serpent.Regexp` | Go RE2 string, nullable |
+| `uuid` | `serpent.UUID` | `format: uuid` and a canonical 8-4-4-4-12 pattern |
+| `email` | `serpent.Email` | `format: email` |
+| `ip` | `serpent.IP`, `netip.Addr`, `net.IP` | `format: ipv4` or `ipv6` |
+| `cidr` | `serpent.CIDR`, `netip.Prefix` | IPv4/IPv6 prefix pattern |
+| `hostname` | `serpent.Hostname` | `format: hostname` and an RFC 1123 pattern |
+| `dateTime` | `time.Time` struct fields | `format: date-time` |
+
+`format: duration` (ISO 8601, e.g. `PT1H`) and `format: regex` (ECMA-262) are deliberately not used, because they don't fully match Go syntax.
+
 ## Comparison with Cobra
 
 Here is a comparison of the `help` output between a simple `echo` command in Cobra and Serpent.

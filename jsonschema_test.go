@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
@@ -54,8 +56,22 @@ type schemaKid struct {
 	Age  int    `yaml:"age"`
 }
 
+type schemaStructFormats struct {
+	Timeout  time.Duration    `yaml:"timeout"`
+	Interval serpent.Duration `yaml:"interval"`
+	At       time.Time        `yaml:"at"`
+	Network  *netip.Prefix    `yaml:"network"`
+	Addr     *netip.Addr      `yaml:"addr"`
+	Endpoint *serpent.URL     `yaml:"endpoint"`
+	ID       serpent.UUID     `yaml:"id"`
+	Host     serpent.Hostname `yaml:"host"`
+}
+
 type schemaCase struct {
 	name string
+	// assertFormat makes the compiled schema enforce "format" instead of
+	// treating it as an annotation.
+	assertFormat bool
 	// options returns a fresh OptionSet with unshared values on every call.
 	options func() serpent.OptionSet
 	// unloadableDefaultsReason the reason serpent cannot load the config it would need default values to MarshalYAML.
@@ -111,6 +127,37 @@ func schemaCases() []schemaCase {
 					{Name: "Endpoint", YAML: "endpoint", Value: serpent.URLOf(new(url.URL))},
 					{Name: "Listen", YAML: "listen", Value: new(serpent.HostPort)},
 					{Name: "Filter", YAML: "filter", Value: new(serpent.Regexp)},
+				}
+			},
+		},
+		{
+			name:         "formats",
+			assertFormat: true,
+			unloadableDefaultsReason: map[string]string{
+				"contact": "Email rejects an empty value",
+				"bind":    "IP rejects an empty value",
+				"network": "CIDR rejects an empty value",
+				"host":    "Hostname rejects an empty value",
+			},
+			options: func() serpent.OptionSet {
+				return serpent.OptionSet{
+					{Name: "ID", YAML: "id", Value: new(serpent.UUID)},
+					{Name: "Contact", YAML: "contact", Value: new(serpent.Email)},
+					{Name: "Bind", YAML: "bind", Value: new(serpent.IP)},
+					{Name: "Network", YAML: "network", Value: new(serpent.CIDR)},
+					{Name: "Host", YAML: "host", Value: new(serpent.Hostname)},
+				}
+			},
+		},
+		{
+			name:         "structformats",
+			assertFormat: true,
+			unloadableDefaultsReason: map[string]string{
+				"config": "a zero Hostname field marshals as \"\", which Hostname rejects",
+			},
+			options: func() serpent.OptionSet {
+				return serpent.OptionSet{
+					{Name: "Config", YAML: "config", Value: new(serpent.Struct[schemaStructFormats])},
 				}
 			},
 		},
@@ -368,12 +415,20 @@ func goldenSchemaPath(caseName string) string {
 // document against its draft's metaschema.
 func compileSchema(t *testing.T, schemaDoc []byte) (*jsonschema.Schema, error) {
 	t.Helper()
+	return compileSchemaWith(t, schemaDoc, false)
+}
+
+func compileSchemaWith(t *testing.T, schemaDoc []byte, assertFormat bool) (*jsonschema.Schema, error) {
+	t.Helper()
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaDoc))
 	if err != nil {
 		return nil, err
 	}
 	c := jsonschema.NewCompiler()
 	c.DefaultDraft(jsonschema.Draft2020)
+	if assertFormat {
+		c.AssertFormat()
+	}
 	if err := c.AddResource(schemaResourceURL, doc); err != nil {
 		return nil, err
 	}
@@ -399,17 +454,16 @@ func TestJSONSchemaFixtures_CompilerRejectsInvalidSchema(t *testing.T) {
 	require.Error(t, err, "metaschema validation must be active for golden checks to mean anything")
 }
 
-// TestJSONSchemaFixtures_GeneratedVerdict checks that every generated schema
-// is a valid 2020-12 schema and classifies the fixture corpus as expected.
+// TestJSONSchemaFixtures_GeneratedVerdict checks that every generated schema is valid and classifies correctly.
 func TestJSONSchemaFixtures_GeneratedVerdict(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range schemaCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			generated, err := tc.options().JSONSchema()
+			generated, err := tc.options().JSONSchema(serpent.JSONSchemaOptions{})
 			require.NoError(t, err)
-			sch, err := compileSchema(t, marshalSchemaForGolden(t, generated))
+			sch, err := compileSchemaWith(t, marshalSchemaForGolden(t, generated), tc.assertFormat)
 			require.NoError(t, err)
 
 			for _, d := range loadFixtureDocs(t, tc.name) {
@@ -449,7 +503,7 @@ func TestJSONSchema_Golden(t *testing.T) {
 	for _, tc := range schemaCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			schema, err := tc.options().JSONSchema()
+			schema, err := tc.options().JSONSchema(serpent.JSONSchemaOptions{})
 			require.NoError(t, err)
 			got := marshalSchemaForGolden(t, schema)
 
@@ -474,9 +528,9 @@ func TestJSONSchemaFixtures_DefaultsRoundTrip(t *testing.T) {
 	for _, tc := range schemaCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			generated, err := tc.options().JSONSchema()
+			generated, err := tc.options().JSONSchema(serpent.JSONSchemaOptions{})
 			require.NoError(t, err)
-			sch, err := compileSchema(t, marshalSchemaForGolden(t, generated))
+			sch, err := compileSchemaWith(t, marshalSchemaForGolden(t, generated), tc.assertFormat)
 			require.NoError(t, err)
 
 			opts := tc.options()

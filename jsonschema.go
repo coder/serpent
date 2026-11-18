@@ -3,6 +3,7 @@ package serpent
 import (
 	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"reflect"
@@ -14,17 +15,41 @@ import (
 )
 
 const (
-	jsonSchemaDraft       = "https://json-schema.org/draft/2020-12/schema"
-	durationSchemaPattern = `^(?:0|(?:[0-9]+(?:\.[0-9]+)?w)?(?:[0-9]+(?:\.[0-9]+)?d)?(?:[0-9]+(?:\.[0-9]+)?h)?(?:[0-9]+(?:\.[0-9]+)?m)?(?:[0-9]+(?:\.[0-9]+)?s)?(?:[0-9]+(?:\.[0-9]+)?ms)?(?:[0-9]+(?:\.[0-9]+)?(?:us|µs))?(?:[0-9]+(?:\.[0-9]+)?ns)?)$`
-	hostPortSchemaPattern = `^(?:\[[^\[\]]*\]|[^:\[\]]*):[^:\[\]]*$`
+	jsonSchemaDraft  = "https://json-schema.org/draft/2020-12/schema"
+	schemaKeySchema  = "$schema"
+	schemaKeyID      = "$id"
+	schemaKeyComment = "$comment"
 )
 
+// JSONSchemaOptions configures OptionSet.JSONSchema. Optional; by default it produces a
+// schema with only the generated root keywords ($schema, type, properties and additionalProperties).
+type JSONSchemaOptions struct {
+	// Strict rejects unsupported types and unconstrained schemas.
+	// Empty objects are logged as warnings and do not cause an error.
+	Strict bool
+	// Id displays as $id in schema, is where the schema can be downloaded from.
+	ID string
+	// Title is the human consumable friendly display name of the schema.
+	Title string
+	// Description is an optional field to supply for the schema.
+	Description string
+	// Comment displays as "$comment" in schema, is an optional field to supply.
+	Comment string
+}
+
 // JSONSchema describes YAML configuration using JSON Schema Draft 2020-12.
-// Unconstrained loosely defined types produce a warning and a weaker schema. Validators
-// and dynamic defaults are not executed, and option values are never modified.
-func (optSet OptionSet) JSONSchema() (map[string]any, error) {
+// Unconstrained loosely defined types produce a warning and a weaker schema unless Strict is set.
+func (optSet OptionSet) JSONSchema(o JSONSchemaOptions) (map[string]any, error) {
+	builder := new(schemaBuilder)
 	root := schemaObject()
-	root["$schema"] = jsonSchemaDraft
+	root[schemaKeySchema] = jsonSchemaDraft
+	if o.ID != "" {
+		root[schemaKeyID] = o.ID
+	}
+	if o.Comment != "" {
+		root[schemaKeyComment] = o.Comment
+	}
+	schemaMetadata(root, o.Title, o.Description)
 	groups := map[string]map[string]any{}
 	occupied := map[string]bool{}
 	for _, opt := range optSet {
@@ -70,7 +95,7 @@ func (optSet OptionSet) JSONSchema() (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("option %q: %w", path, err)
 		}
-		schema, fresh := schemaValue(value, path)
+		schema, fresh := builder.schemaValue(value, path)
 		schemaMetadata(schema, opt.Name, opt.Description)
 		if len(opt.UseInstead) > 0 {
 			schema["deprecated"] = true
@@ -98,7 +123,33 @@ func (optSet OptionSet) JSONSchema() (map[string]any, error) {
 		}
 		parent["properties"].(map[string]any)[opt.YAML] = schema
 	}
+	if len(builder.uses) > 0 {
+		root[schemaKeyDefs] = builder.defs()
+	}
+	var failures []error
+	for _, warning := range builder.warnings {
+		if o.Strict {
+			failures = append(failures, warning)
+		} else {
+			log.Print(warning)
+		}
+	}
+	for _, issue := range LintJSONSchema(root) {
+		if o.Strict && issue.Kind != SchemaIssueEmptyObject {
+			failures = append(failures, issue)
+		} else {
+			log.Printf("serpent: JSON Schema: %v", issue)
+		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return nil, err
+	}
 	return root, nil
+}
+
+type schemaBuilder struct {
+	warnings []error
+	uses     map[string]bool
 }
 
 func schemaObject() map[string]any {
@@ -136,7 +187,7 @@ func schemaUnwrap(v pflag.Value) (pflag.Value, error) {
 	}
 }
 
-func schemaValue(v pflag.Value, path string) (map[string]any, pflag.Value) {
+func (b *schemaBuilder) schemaValue(v pflag.Value, path string) (map[string]any, pflag.Value) {
 	s := map[string]any{}
 	var fresh pflag.Value
 	switch v := v.(type) {
@@ -168,52 +219,69 @@ func schemaValue(v pflag.Value, path string) (map[string]any, pflag.Value) {
 		s["items"] = map[string]any{"type": "string", "enum": append([]string{}, v.Choices...)}
 		fresh = EnumArrayOf(new([]string), v.Choices...)
 	case *Duration:
-		s["type"] = "string"
-		s["minLength"] = 1
-		s["pattern"] = durationSchemaPattern
+		s = b.ref(schemaDefDuration)
 		fresh = new(Duration)
 	case *HostPort:
-		s["type"] = "string"
-		s["pattern"] = hostPortSchemaPattern
+		s = b.ref(schemaDefHostPort)
 		fresh = new(HostPort)
 	case *URL:
-		s["type"] = []string{"string", "null"}
-		s["format"] = "uri-reference"
+		s = b.ref(schemaDefURL)
 		fresh = new(URL)
 	case *Regexp:
-		s["type"] = []string{"string", "null"}
+		s = b.ref(schemaDefRegexp)
 		fresh = new(Regexp)
+	case *UUID:
+		s = b.ref(schemaDefUUID)
+		fresh = new(UUID)
+	case *Email:
+		s = b.ref(schemaDefEmail)
+		fresh = new(Email)
+	case *IP:
+		s = b.ref(schemaDefIP)
+		fresh = new(IP)
+	case *CIDR:
+		s = b.ref(schemaDefCIDR)
+		fresh = new(CIDR)
+	case *Hostname:
+		s = b.ref(schemaDefHostname)
+		fresh = new(Hostname)
 	case interface{ schemaType() reflect.Type }:
-		s = schemaReflect(v.schemaType(), path, map[reflect.Type]bool{})
+		s = b.schemaReflect(v.schemaType(), path, map[reflect.Type]bool{})
 		fresh = reflect.New(reflect.TypeOf(v).Elem()).Interface().(pflag.Value)
 	default:
-		schemaWarning(path, reflect.TypeOf(v))
+		b.schemaWarning(path, reflect.TypeOf(v))
 	}
 	return s, fresh
 }
 
 func (s *Struct[T]) schemaType() reflect.Type { return reflect.TypeFor[T]() }
 
-func schemaWarning(path string, typ reflect.Type) {
-	log.Printf("serpent: JSON Schema for %q: unsupported or recursive type %v; update the option type to describe it; allowing any value", path, typ)
+func (b *schemaBuilder) schemaWarning(path string, typ reflect.Type) {
+	b.warnings = append(b.warnings, fmt.Errorf("serpent: JSON Schema for %q: unsupported or recursive type %v; update the option type to describe it; allowing any value", path, typ))
 }
 
 func schemaNullable(s map[string]any) map[string]any {
+	if _, ok := s[schemaKeyRef]; ok {
+		return map[string]any{"anyOf": []any{s, map[string]any{"type": "null"}}}
+	}
 	if typ, ok := s["type"].(string); ok {
 		s["type"] = []string{typ, "null"}
 	}
 	return s
 }
 
-func schemaReflect(t reflect.Type, path string, active map[reflect.Type]bool) map[string]any {
+func (b *schemaBuilder) schemaReflect(t reflect.Type, path string, active map[reflect.Type]bool) map[string]any {
 	if active[t] {
-		schemaWarning(path, t)
+		b.schemaWarning(path, t)
 		return map[string]any{}
 	}
 	active[t] = true
 	defer delete(active, t)
 	if t.Kind() == reflect.Pointer {
-		return schemaNullable(schemaReflect(t.Elem(), path, active))
+		return schemaNullable(b.schemaReflect(t.Elem(), path, active))
+	}
+	if name, ok := schemaDefTypes[t]; ok {
+		return b.ref(name)
 	}
 	textType := reflect.TypeFor[encoding.TextMarshaler]()
 	if t.Implements(textType) || reflect.PointerTo(t).Implements(textType) {
@@ -221,7 +289,7 @@ func schemaReflect(t reflect.Type, path string, active map[reflect.Type]bool) ma
 	}
 	yamlType := reflect.TypeFor[yaml.Marshaler]()
 	if t.Implements(yamlType) || reflect.PointerTo(t).Implements(yamlType) {
-		schemaWarning(path, t)
+		b.schemaWarning(path, t)
 		return map[string]any{}
 	}
 	switch t.Kind() {
@@ -234,7 +302,7 @@ func schemaReflect(t reflect.Type, path string, active map[reflect.Type]bool) ma
 	case reflect.Float32, reflect.Float64:
 		return map[string]any{"type": "number"}
 	case reflect.Slice, reflect.Array:
-		s := map[string]any{"type": "array", "items": schemaReflect(t.Elem(), path+"[]", active)}
+		s := map[string]any{"type": "array", "items": b.schemaReflect(t.Elem(), path+"[]", active)}
 		if t.Kind() == reflect.Slice {
 			return schemaNullable(s)
 		}
@@ -244,7 +312,7 @@ func schemaReflect(t reflect.Type, path string, active map[reflect.Type]bool) ma
 		if t.Key().Kind() != reflect.String {
 			break
 		}
-		return schemaNullable(map[string]any{"type": "object", "additionalProperties": schemaReflect(t.Elem(), path+".*", active)})
+		return schemaNullable(map[string]any{"type": "object", "additionalProperties": b.schemaReflect(t.Elem(), path+".*", active)})
 	case reflect.Struct:
 		s := schemaObject()
 		props := s["properties"].(map[string]any)
@@ -261,12 +329,12 @@ func schemaReflect(t reflect.Type, path string, active map[reflect.Type]bool) ma
 			if name == "" {
 				name = strings.ToLower(f.Name)
 			}
-			fieldSchema := schemaReflect(f.Type, path+"."+name, active)
+			fieldSchema := b.schemaReflect(f.Type, path+"."+name, active)
 			if slices.Contains(tag[1:], "inline") {
 				if fields, ok := fieldSchema["properties"].(map[string]any); ok {
 					for k, v := range fields {
 						if _, exists := props[k]; exists {
-							schemaWarning(path, t)
+							b.schemaWarning(path, t)
 							return map[string]any{}
 						}
 						props[k] = v
@@ -274,19 +342,19 @@ func schemaReflect(t reflect.Type, path string, active map[reflect.Type]bool) ma
 				} else if additional, ok := fieldSchema["additionalProperties"]; ok {
 					s["additionalProperties"] = additional
 				} else {
-					schemaWarning(path, t)
+					b.schemaWarning(path, t)
 					return map[string]any{}
 				}
 				continue
 			}
 			if _, exists := props[name]; exists {
-				schemaWarning(path, t)
+				b.schemaWarning(path, t)
 				return map[string]any{}
 			}
 			props[name] = fieldSchema
 		}
 		return s
 	}
-	schemaWarning(path, t)
+	b.schemaWarning(path, t)
 	return map[string]any{}
 }

@@ -1,27 +1,38 @@
 {
+  "$defs": {
+    "goRegexp": {
+      "description": "Go RE2 regular expression syntax.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hostPort": {
+      "pattern": "^(?:\\[[^\\[\\]]*\\]|[^:\\[\\]]*):[^:\\[\\]]*$",
+      "type": "string"
+    },
+    "url": {
+      "format": "uri-reference",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
     "endpoint": {
-      "format": "uri-reference",
-      "title": "Endpoint",
-      "type": [
-        "string",
-        "null"
-      ]
+      "$ref": "#/$defs/url",
+      "title": "Endpoint"
     },
     "filter": {
-      "format": "regex",
-      "title": "Filter",
-      "type": [
-        "string",
-        "null"
-      ]
+      "$ref": "#/$defs/goRegexp",
+      "title": "Filter"
     },
     "listen": {
-      "pattern": "^(?:\\[[^\\[\\]]*\\]|[^:\\[\\]]*):[^:\\[\\]]*$",
-      "title": "Listen",
-      "type": "string"
+      "$ref": "#/$defs/hostPort",
+      "title": "Listen"
     }
   },
   "type": "object"
