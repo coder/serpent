@@ -701,6 +701,67 @@ func TestCommand_SliceFlags(t *testing.T) {
 
 	err = cmd("bad", "bad", "bad").Invoke().Run()
 	require.NoError(t, err)
+
+	t.Run("Inherited", func(t *testing.T) {
+		const env = "SERPENT_TEST_ARRAY"
+		for _, tc := range []struct {
+			name   string
+			args   []string
+			env    string
+			shadow bool
+			want   []string
+		}{
+			{name: "BeforeChild", args: []string{"--arr", "one", "child", "leaf"}, want: []string{"one"}},
+			{name: "AfterLeaf", args: []string{"child", "leaf", "--arr=one"}, want: []string{"one"}},
+			{name: "Repeated", args: []string{"--arr", "one", "child", "--arr", "two", "leaf", "--arr", "one"}, want: []string{"one", "two", "one"}},
+			{name: "Environment", args: []string{"child", "leaf"}, env: "env", want: []string{"env"}},
+			{name: "EnvironmentAndCLI", args: []string{"child", "leaf", "--arr", "one"}, env: "env", want: []string{"env", "one"}},
+			{name: "AfterUnknownFlag", args: []string{"child", "leaf", "--leaf-only", "--arr", "one"}, want: []string{"one"}},
+			{name: "PartiallyParsed", args: []string{"--arr", "one", "child", "leaf", "--leaf-only", "--arr", "two"}, want: []string{"one", "two"}},
+			{name: "Clear", args: []string{"--arr", "one", "child", "leaf", "--arr=", "--arr", "two"}, env: "env", want: []string{"two"}},
+			{name: "Shadowed", args: []string{"--arr", "one", "child", "leaf", "--arr", "two"}, shadow: true, want: []string{"one", "two"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var inherited, shadowed []string
+				got := &inherited
+				called := false
+				leaf := &serpent.Command{
+					Use: "leaf",
+					Options: serpent.OptionSet{
+						{Flag: "leaf-only", Value: serpent.BoolOf(new(bool))},
+					},
+					Handler: func(*serpent.Invocation) error {
+						called = true
+						require.Equal(t, tc.want, *got)
+						if tc.shadow {
+							require.Equal(t, tc.want, inherited)
+						}
+						return nil
+					},
+				}
+				child := &serpent.Command{Use: "child", Children: []*serpent.Command{leaf}}
+				if tc.shadow {
+					child.Options = serpent.OptionSet{
+						{Flag: "arr", Value: serpent.StringArrayOf(&shadowed)},
+					}
+					got = &shadowed
+				}
+				root := &serpent.Command{
+					Use: "root",
+					Options: serpent.OptionSet{
+						{Flag: "arr", Env: env, Value: serpent.StringArrayOf(&inherited)},
+					},
+					Children: []*serpent.Command{child},
+				}
+				inv := root.Invoke(tc.args...)
+				if tc.env != "" {
+					inv.Environ.Set(env, tc.env)
+				}
+				require.NoError(t, inv.Run())
+				require.True(t, called)
+			})
+		}
+	})
 }
 
 func TestCommand_EmptySlice(t *testing.T) {

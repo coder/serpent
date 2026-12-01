@@ -285,7 +285,8 @@ type runState struct {
 	allArgs      []string
 	commandDepth int
 
-	flagParseErr error
+	flagParseErr          error
+	appliedSliceFlagCount map[*pflag.Flag]int
 }
 
 func copyFlagSetWithout(fs *pflag.FlagSet, without string) *pflag.FlagSet {
@@ -367,7 +368,22 @@ func (inv *Invocation) run(state *runState) error {
 	if !inv.Command.RawArgs {
 		// Flag parsing will fail on intermediate commands in the command tree,
 		// so we check the error after looking for a child command.
-		state.flagParseErr = inv.parsedFlags.Parse(state.allArgs)
+		sliceFlagCount := make(map[*pflag.Flag]int)
+		state.flagParseErr = inv.parsedFlags.ParseAll(state.allArgs, func(flag *pflag.Flag, value string) error {
+			if _, ok := flag.Value.(pflag.SliceValue); !ok {
+				return inv.parsedFlags.Set(flag.Name, value)
+			}
+			// An ancestor may have only parsed a prefix before hitting an unknown flag.
+			sliceFlagCount[flag]++
+			if sliceFlagCount[flag] <= state.appliedSliceFlagCount[flag] {
+				return nil
+			}
+			if err := inv.parsedFlags.Set(flag.Name, value); err != nil {
+				return err
+			}
+			state.appliedSliceFlagCount[flag] = sliceFlagCount[flag]
+			return nil
+		})
 		parsedArgs = inv.parsedFlags.Args()
 	}
 
@@ -592,7 +608,8 @@ func (inv *Invocation) Run() (err error) {
 		err = errors.Join(err, e)
 	}()
 	err = inv.run(&runState{
-		allArgs: inv.Args,
+		allArgs:               inv.Args,
+		appliedSliceFlagCount: make(map[*pflag.Flag]int),
 	})
 	return err
 }
