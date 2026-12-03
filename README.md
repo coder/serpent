@@ -16,6 +16,10 @@ When compared to cobra, serpent strives for:
 * Composition via middleware
 * Testability (e.g. OS Stdout and Stderr is only available to commands explicitly)
 
+## Requirements
+
+Serpent requires Go 1.26 or newer. CI tests against the latest Go 1.26 patch release.
+
 ## Basic Usage
 
 See `example/echo`:
