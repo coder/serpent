@@ -704,12 +704,17 @@ func TestCommand_SliceFlags(t *testing.T) {
 
 	t.Run("Inherited", func(t *testing.T) {
 		const env = "SERPENT_TEST_ARRAY"
+		type childArr string
+		const (
+			childShadowsArr    childArr = "shadows"
+			childRedeclaresArr childArr = "redeclares"
+		)
 		for _, tc := range []struct {
-			name   string
-			args   []string
-			env    string
-			shadow bool
-			want   []string
+			name  string
+			args  []string
+			env   string
+			child childArr
+			want  []string
 		}{
 			{name: "BeforeChild", args: []string{"--arr", "one", "child", "leaf"}, want: []string{"one"}},
 			{name: "AfterLeaf", args: []string{"child", "leaf", "--arr=one"}, want: []string{"one"}},
@@ -719,7 +724,8 @@ func TestCommand_SliceFlags(t *testing.T) {
 			{name: "AfterUnknownFlag", args: []string{"child", "leaf", "--leaf-only", "--arr", "one"}, want: []string{"one"}},
 			{name: "PartiallyParsed", args: []string{"--arr", "one", "child", "leaf", "--leaf-only", "--arr", "two"}, want: []string{"one", "two"}},
 			{name: "Clear", args: []string{"--arr", "one", "child", "leaf", "--arr=", "--arr", "two"}, env: "env", want: []string{"two"}},
-			{name: "Shadowed", args: []string{"--arr", "one", "child", "leaf", "--arr", "two"}, shadow: true, want: []string{"one", "two"}},
+			{name: "Shadowed", args: []string{"--arr", "one", "child", "leaf", "--arr", "two"}, child: childShadowsArr, want: []string{"one", "two"}},
+			{name: "SameValueRedeclared", args: []string{"--arr", "one", "child", "leaf", "--arr", "two"}, child: childRedeclaresArr, want: []string{"one", "two"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var inherited, shadowed []string
@@ -733,18 +739,19 @@ func TestCommand_SliceFlags(t *testing.T) {
 					Handler: func(*serpent.Invocation) error {
 						called = true
 						require.Equal(t, tc.want, *got)
-						if tc.shadow {
+						if tc.child == childShadowsArr {
 							require.Equal(t, tc.want, inherited)
 						}
 						return nil
 					},
 				}
 				child := &serpent.Command{Use: "child", Children: []*serpent.Command{leaf}}
-				if tc.shadow {
-					child.Options = serpent.OptionSet{
-						{Flag: "arr", Value: serpent.StringArrayOf(&shadowed)},
-					}
+				switch tc.child {
+				case childShadowsArr:
+					child.Options = serpent.OptionSet{{Flag: "arr", Value: serpent.StringArrayOf(&shadowed)}}
 					got = &shadowed
+				case childRedeclaresArr:
+					child.Options = serpent.OptionSet{{Flag: "arr", Value: serpent.StringArrayOf(&inherited)}}
 				}
 				root := &serpent.Command{
 					Use: "root",
