@@ -285,7 +285,47 @@ type runState struct {
 	allArgs      []string
 	commandDepth int
 
-	flagParseErr error
+	flagParseErr      error
+	appliedSliceFlags appliedSliceFlagLedger
+}
+
+// appliedSliceFlag tracks occurrences of a slice flag that have been written to value.
+type appliedSliceFlag struct {
+	value pflag.Value
+	count int
+}
+
+// appliedSliceFlagLedger records the slice flag occurrences from parsed allArgs.
+type appliedSliceFlagLedger map[string]*appliedSliceFlag
+
+// parse args into flags, before applying them into slices
+func (l appliedSliceFlagLedger) parse(fs *pflag.FlagSet, args []string) error {
+	seen := make(map[string]int)
+	return fs.ParseAll(args, func(flag *pflag.Flag, value string) error {
+		if _, ok := flag.Value.(pflag.SliceValue); !ok {
+			return fs.Set(flag.Name, value)
+		}
+		return l.apply(fs, flag, value, seen)
+	})
+}
+
+// apply sets one occurrence of a slice flag unless an ancestor's parse already applied it.
+// Flag occurrences are matched by their order within the flag.
+func (l appliedSliceFlagLedger) apply(fs *pflag.FlagSet, flag *pflag.Flag, value string, seen map[string]int) error {
+	entry, ok := l[flag.Name]
+	if !ok || entry.value != flag.Value {
+		entry = &appliedSliceFlag{value: flag.Value}
+		l[flag.Name] = entry
+	}
+	seen[flag.Name]++
+	if seen[flag.Name] <= entry.count {
+		return nil
+	}
+	if err := fs.Set(flag.Name, value); err != nil {
+		return err
+	}
+	entry.count = seen[flag.Name]
+	return nil
 }
 
 func copyFlagSetWithout(fs *pflag.FlagSet, without string) *pflag.FlagSet {
@@ -367,7 +407,7 @@ func (inv *Invocation) run(state *runState) error {
 	if !inv.Command.RawArgs {
 		// Flag parsing will fail on intermediate commands in the command tree,
 		// so we check the error after looking for a child command.
-		state.flagParseErr = inv.parsedFlags.Parse(state.allArgs)
+		state.flagParseErr = state.appliedSliceFlags.parse(inv.parsedFlags, state.allArgs)
 		parsedArgs = inv.parsedFlags.Args()
 	}
 
@@ -592,7 +632,8 @@ func (inv *Invocation) Run() (err error) {
 		err = errors.Join(err, e)
 	}()
 	err = inv.run(&runState{
-		allArgs: inv.Args,
+		allArgs:           inv.Args,
+		appliedSliceFlags: appliedSliceFlagLedger{},
 	})
 	return err
 }
