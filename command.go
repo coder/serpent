@@ -305,26 +305,26 @@ func (l appliedSliceFlagLedger) parse(fs *pflag.FlagSet, args []string) error {
 		if _, ok := flag.Value.(pflag.SliceValue); !ok {
 			return fs.Set(flag.Name, value)
 		}
-		return l.apply(fs, flag, value, seen)
+		seen[flag.Name]++
+		return l.apply(fs, flag, value, seen[flag.Name])
 	})
 }
 
-// apply sets one occurrence of a slice flag unless an ancestor's parse already applied it.
-// Flag occurrences are matched by their order within the flag.
-func (l appliedSliceFlagLedger) apply(fs *pflag.FlagSet, flag *pflag.Flag, value string, seen map[string]int) error {
+// apply sets the nth occurrenceof a slice flag within the current args,
+// unless an ancestor's parse already applied that occurrence in the ledger.
+func (l appliedSliceFlagLedger) apply(fs *pflag.FlagSet, flag *pflag.Flag, value string, occurrence int) error {
 	entry, ok := l[flag.Name]
 	if !ok || entry.value != flag.Value {
 		entry = &appliedSliceFlag{value: flag.Value}
 		l[flag.Name] = entry
 	}
-	seen[flag.Name]++
-	if seen[flag.Name] <= entry.count {
+	if occurrence <= entry.count {
 		return nil
 	}
 	if err := fs.Set(flag.Name, value); err != nil {
 		return err
 	}
-	entry.count = seen[flag.Name]
+	entry.count = occurrence
 	return nil
 }
 
