@@ -310,7 +310,7 @@ func (l appliedSliceFlagLedger) parse(fs *pflag.FlagSet, args []string) error {
 	})
 }
 
-// apply sets the nth occurrenceof a slice flag within the current args,
+// apply sets the nth occurrence of a slice flag within the current args,
 // unless an ancestor's parse already applied that occurrence in the ledger.
 func (l appliedSliceFlagLedger) apply(fs *pflag.FlagSet, flag *pflag.Flag, value string, occurrence int) error {
 	entry, ok := l[flag.Name]
