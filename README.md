@@ -18,7 +18,7 @@ When compared to cobra, serpent strives for:
 
 ## Requirements
 
-serpent requires Go 1.26 or newer.
+Serpent requires Go 1.26 or newer. CI tests against the latest Go 1.26 patch release.
 
 ## Basic Usage
 
