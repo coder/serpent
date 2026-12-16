@@ -85,8 +85,6 @@ func (i *Validator[T]) MarshalJSON() ([]byte, error) {
 	return json.Marshal(i.Value)
 }
 
-// UnmarshalJSON only decodes the wrapped value. OptionSet.UnmarshalJSON
-// handles validation and the wire representation of unset options.
 func (i *Validator[T]) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, i.Value)
 }
@@ -95,7 +93,6 @@ func (i *Validator[T]) Underlying() pflag.Value { return i.Value }
 
 type optionValueStage struct {
 	value  pflag.Value
-	zero   pflag.Value
 	commit func()
 }
 
@@ -115,7 +112,6 @@ func stageOptionValue(value pflag.Value) (optionValueStage, bool) {
 		*candidate.Value = *value.Value
 		return optionValueStage{
 			value: candidate,
-			zero:  EnumOf(new(string), value.Choices...),
 			commit: func() {
 				value.Choices = candidate.Choices
 				if candidate.Value == nil {
@@ -133,7 +129,6 @@ func stageOptionValue(value pflag.Value) (optionValueStage, bool) {
 		*candidate.Value = slices.Clone(*value.Value)
 		return optionValueStage{
 			value: candidate,
-			zero:  EnumArrayOf(new([]string), value.Choices...),
 			commit: func() {
 				value.Choices = candidate.Choices
 				if candidate.Value == nil {
@@ -150,7 +145,6 @@ func stageOptionValue(value pflag.Value) (optionValueStage, bool) {
 		candidate := slices.Clone(*value)
 		return optionValueStage{
 			value:  &candidate,
-			zero:   new(StringArray),
 			commit: func() { *value = candidate },
 		}, true
 	case *Int64, *Float64, *Bool, *String, *Duration, *URL, *HostPort,
@@ -163,7 +157,6 @@ func stageOptionValue(value pflag.Value) (optionValueStage, bool) {
 		candidate.Elem().Set(binding.Elem())
 		return optionValueStage{
 			value:  candidate.Interface().(pflag.Value),
-			zero:   reflect.New(binding.Type().Elem()).Interface().(pflag.Value),
 			commit: func() { binding.Elem().Set(candidate.Elem()) },
 		}, true
 	default:
@@ -180,6 +173,20 @@ func (i *Validator[T]) stageValue() (optionValueStage, bool) {
 		stage.value = Validate(stage.value.(T), i.validate)
 	}
 	return stage, ok
+}
+
+// unmarshalOptionJSONValue decodes data into value through a staged copy when
+// possible, so a decode error leaves the bound storage unchanged.
+func unmarshalOptionJSONValue(value *pflag.Value, data []byte) error {
+	stage, ok := stageOptionValue(*value)
+	if !ok {
+		return json.Unmarshal(data, value)
+	}
+	if err := json.Unmarshal(data, stage.value); err != nil {
+		return err
+	}
+	stage.commit()
+	return nil
 }
 
 // values.go contains a standard set of value types that can be used as
@@ -594,6 +601,31 @@ func (discardValue) Type() string {
 }
 
 func (discardValue) UnmarshalJSON([]byte) error {
+	return nil
+}
+
+// jsonValue is intentionally not exported. It is just used to store the raw JSON
+// data for a value to defer it's unmarshal. It implements the pflag.Value to be
+// usable in an Option.
+type jsonValue json.RawMessage
+
+func (jsonValue) Set(string) error {
+	return xerrors.Errorf("json value is read-only")
+}
+
+func (jsonValue) String() string {
+	return ""
+}
+
+func (jsonValue) Type() string {
+	return "json"
+}
+
+func (j *jsonValue) UnmarshalJSON(data []byte) error {
+	if j == nil {
+		return xerrors.New("json.RawMessage: UnmarshalJSON on nil pointer")
+	}
+	*j = append((*j)[0:0], data...)
 	return nil
 }
 

@@ -2,7 +2,6 @@ package serpent_test
 
 import (
 	"encoding/json"
-	"errors"
 	"regexp"
 	"testing"
 
@@ -10,6 +9,23 @@ import (
 
 	serpent "github.com/coder/serpent"
 )
+
+func TestOptionSet_JSONDecodeErrorLeavesValueUnchanged(t *testing.T) {
+	t.Parallel()
+
+	backing := []string{"original", "tail"}
+	values := backing[:1]
+	opts := serpent.OptionSet{{Name: "Values", Value: serpent.StringArrayOf(&values)}}
+
+	err := json.Unmarshal([]byte(`[{"name":"Values","value":["overwritten",1]}]`), &opts)
+	require.ErrorContains(t, err, `decode option "Values" value`)
+	require.Equal(t, []string{"original"}, values)
+	require.Equal(t, []string{"original", "tail"}, backing)
+
+	require.NoError(t, json.Unmarshal([]byte(`[{"name":"Values","value":["accepted","new"]}]`), &opts))
+	require.Equal(t, []string{"accepted", "new"}, values)
+	require.Equal(t, []string{"original", "tail"}, backing)
+}
 
 func TestOptionSet_ParseFlags(t *testing.T) {
 	t.Parallel()
@@ -423,157 +439,4 @@ func compareOptionsExceptValues(t *testing.T, exp, found serpent.Option) {
 	require.Equalf(t, exp.Group, found.Group, "option group %q", exp.Name)
 	// UseInstead is the same comparison problem, just check the length
 	require.Equalf(t, len(exp.UseInstead), len(found.UseInstead), "option use instead %q", exp.Name)
-}
-
-func TestOptionSet_JsonValidate(t *testing.T) {
-	t.Parallel()
-
-	errEmpty := errors.New("must not be empty")
-	tokenOptions := func(v *string) serpent.OptionSet {
-		return serpent.OptionSet{{
-			Name: "Token",
-			Value: serpent.Validate(serpent.StringOf(v), func(s *serpent.String) error {
-				if s.Value() == "" {
-					return errEmpty
-				}
-				return nil
-			}),
-		}}
-	}
-
-	for _, tc := range []struct {
-		name    string
-		data    string
-		want    string
-		wantErr error
-	}{
-		{name: "RejectsInvalidSetValue", data: `[{"name":"Token","value":"","value_source":"yaml"}]`, wantErr: errEmpty},
-		{name: "AcceptsValidSetValue", data: `[{"name":"Token","value":"abc","value_source":"flag"}]`, want: "abc"},
-		{name: "SkipsUnsetValue", data: `[{"name":"Token","value":""}]`, want: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var token string
-			opts := tokenOptions(&token)
-			err := json.Unmarshal([]byte(tc.data), &opts)
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tc.want, token)
-		})
-	}
-
-	t.Run("UnsetRoundTrip", func(t *testing.T) {
-		t.Parallel()
-		var src, dst string
-		data, err := json.Marshal(tokenOptions(&src))
-		require.NoError(t, err)
-		opts := tokenOptions(&dst)
-		require.NoError(t, json.Unmarshal(data, &opts))
-	})
-}
-
-func TestOptionSet_JSONPreservesRejectedOption(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name    string
-		port    string
-		wantErr error
-	}{
-		{name: "Malformed", port: `"bad","value_source":"flag"`},
-		{name: "Rejected", port: `-1,"value_source":"yaml"`, wantErr: errMustBePositive},
-		{name: "MissingSource", port: `-1`, wantErr: errMustBePositive},
-		{name: "EmptySource", port: `-1,"value_source":""`, wantErr: errMustBePositive},
-		{name: "SourcedZero", port: `0,"value_source":"env"`, wantErr: errMustBePositive},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			port := int64(8080)
-			host := "before"
-			original := serpent.Option{Name: "Port", Description: "original", Value: positiveInt64(&port), ValueSource: serpent.ValueSourceDefault}
-			opts := serpent.OptionSet{
-				{Name: "Host", Value: serpent.StringOf(&host)},
-				original,
-			}
-
-			data := `[{"name":"Host","value":"after","value_source":"flag"},{"name":"Port","description":"changed","value":` + tc.port + `}]`
-			err := json.Unmarshal([]byte(data), &opts)
-			require.Error(t, err)
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-			}
-			require.Equal(t, original.Description, opts[1].Description)
-			require.Equal(t, original.ValueSource, opts[1].ValueSource)
-			require.Same(t, original.Value, opts[1].Value)
-			require.Equal(t, int64(8080), port)
-			require.Equal(t, "after", host)
-			require.Equal(t, serpent.ValueSourceFlag, opts[0].ValueSource)
-
-			require.NoError(t, json.Unmarshal([]byte(`[{"name":"Port","description":"valid","value":9090}]`), &opts))
-			require.Equal(t, int64(9090), port)
-			require.Equal(t, "valid", opts[1].Description)
-			require.Equal(t, serpent.ValueSourceNone, opts[1].ValueSource)
-			require.Same(t, original.Value, opts[1].Value)
-		})
-	}
-}
-
-func TestOptionSet_JSONUnsetPreservesExistingBinding(t *testing.T) {
-	t.Parallel()
-
-	var unset int64
-	snapshot, err := json.Marshal(serpent.OptionSet{{Name: "Port", Value: positiveInt64(&unset)}})
-	require.NoError(t, err)
-	for _, tc := range []struct {
-		name string
-		data []byte
-	}{
-		{name: "SerializedZero", data: snapshot},
-		{name: "MissingValue", data: []byte(`[{"name":"Port","value_source":"flag"}]`)},
-		{name: "NullValue", data: []byte(`[{"name":"Port","value":null,"value_source":"env"}]`)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			port := int64(8080)
-			binding := positiveInt64(&port)
-			opts := serpent.OptionSet{{Name: "Port", Value: binding, ValueSource: serpent.ValueSourceDefault}}
-			require.NoError(t, json.Unmarshal(tc.data, &opts))
-			require.Equal(t, int64(8080), port)
-			require.Equal(t, serpent.ValueSourceDefault, opts[0].ValueSource)
-			require.Same(t, binding, opts[0].Value)
-		})
-	}
-}
-
-func TestOptionSet_JSONDoesNotModifySharedSliceOnError(t *testing.T) {
-	t.Parallel()
-
-	backing := []string{"original", "tail"}
-	values := backing[:1]
-	rejected := errors.New("rejected slice")
-	binding := serpent.Validate(serpent.StringArrayOf(&values), func(value *serpent.StringArray) error {
-		if value.Value()[0] == "reject" {
-			return rejected
-		}
-		return nil
-	})
-	opts := serpent.OptionSet{{Name: "Values", Value: binding, ValueSource: serpent.ValueSourceDefault}}
-
-	data := []byte(`[{"name":"Values","value":["reject","overwritten"],"value_source":"flag"}]`)
-	require.ErrorIs(t, json.Unmarshal(data, &opts), rejected)
-	require.Equal(t, []string{"original"}, values)
-	require.Equal(t, []string{"original", "tail"}, backing)
-	require.Equal(t, serpent.ValueSourceDefault, opts[0].ValueSource)
-
-	data = []byte(`[{"name":"Values","value":["accepted","new"],"value_source":"yaml"}]`)
-	require.NoError(t, json.Unmarshal(data, &opts))
-	require.Equal(t, []string{"accepted", "new"}, values)
-	require.Equal(t, []string{"original", "tail"}, backing)
-	require.Equal(t, serpent.ValueSourceYAML, opts[0].ValueSource)
-	require.Same(t, binding, opts[0].Value)
 }

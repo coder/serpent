@@ -88,12 +88,6 @@ type Option struct {
 	CompletionHandler CompletionHandlerFunc `json:"-"`
 }
 
-// validatable is implemented by values that check their contents after
-// being decoded without Set, e.g. Validator.
-type validatable interface {
-	runValidate() error
-}
-
 // optionNoMethods is just a wrapper around Option so we can defer to the
 // default json.Unmarshaler behavior.
 type optionNoMethods Option
@@ -122,18 +116,23 @@ func (o Option) YAMLPath() string {
 // OptionSet is a group of options that can be applied to a command.
 type OptionSet []Option
 
-type decodedJSONOption struct {
-	optionNoMethods
-	Value json.RawMessage `json:"value"`
-}
-
-// UnmarshalJSON applies each entry to the existing option with the same name.
-// A missing or null value preserves that binding and its source. For wrapped
-// values that can be staged, the serialized zero with no source also counts
-// as unset. Unknown options keep their metadata and discard their value.
-// Custom values and Struct payloads decode in place and may change on error.
+// UnmarshalJSON implements json.Unmarshaler for OptionSets. Options have an
+// interface Value type that cannot handle unmarshalling because the types cannot
+// be inferred. Since it is a slice, instantiating the Options first does not
+// help.
+//
+// However, we typically do instantiate the slice to have the correct types.
+// So this unmarshaller will attempt to find the named option in the existing
+// set, if it cannot, the value is discarded. If the option exists, the value
+// is unmarshalled into the existing option, and replaces the existing option.
+//
+// The value is discarded if it's type cannot be inferred. This behavior just
+// feels "safer", although it should never happen if the correct option set
+// is passed in. The situation where this could occur is if a client and server
+// are on different versions with different options.
 func (optSet *OptionSet) UnmarshalJSON(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := json.NewDecoder(bytes.NewBuffer(data))
+	// Should be a json array, so consume the starting open bracket.
 	t, err := dec.Token()
 	if err != nil {
 		return xerrors.Errorf("read array open bracket: %w", err)
@@ -142,74 +141,65 @@ func (optSet *OptionSet) UnmarshalJSON(data []byte) error {
 		return xerrors.Errorf("expected array open bracket, got %q", t)
 	}
 
-	for i := 0; dec.More(); i++ {
-		var entry decodedJSONOption
-		if err := dec.Decode(&entry); err != nil {
+	// As long as json elements exist, consume them. The counter is used for
+	// better errors.
+	var i int
+OptionSetDecodeLoop:
+	for dec.More() {
+		var opt Option
+		// jValue is a placeholder value that allows us to capture the
+		// raw json for the value to attempt to unmarshal later.
+		var jValue jsonValue
+		opt.Value = &jValue
+		err := dec.Decode(&opt)
+		if err != nil {
 			return xerrors.Errorf("decode %d option: %w", i, err)
 		}
-		index := slices.IndexFunc(*optSet, func(opt Option) bool { return opt.Name == entry.Name })
-		if index < 0 {
-			option := Option(entry.optionNoMethods)
-			option.Value = DiscardValue
-			*optSet = append(*optSet, option)
-			continue
+		// This counter is used to contextualize errors to show which element of
+		// the array we failed to decode. It is only used in the error above, as
+		// if the above works, we can instead use the Option.Name which is more
+		// descriptive and useful. So increment here for the next decode.
+		i++
+
+		// Try to see if the option already exists in the option set.
+		// If it does, just update the existing option.
+		for optIndex, have := range *optSet {
+			if have.Name == opt.Name {
+				if jValue != nil {
+					err := unmarshalOptionJSONValue(&(*optSet)[optIndex].Value, jValue)
+					if err != nil {
+						return xerrors.Errorf("decode option %q value: %w", have.Name, err)
+					}
+					// Set the opt's value
+					opt.Value = (*optSet)[optIndex].Value
+				} else {
+					// Hopefully the user passed empty values in the option set. There is no easy way
+					// to tell, and if we do not do this, it breaks json.Marshal if we do it again on
+					// this new option set.
+					opt.Value = (*optSet)[optIndex].Value
+				}
+				// Override the existing.
+				(*optSet)[optIndex] = opt
+				// Go to the next option to decode.
+				continue OptionSetDecodeLoop
+			}
 		}
-		option, commit, err := prepareJSONOption((*optSet)[index], entry)
-		if err != nil {
-			return err
-		}
-		if commit != nil {
-			commit()
-		}
-		(*optSet)[index] = option
+
+		// If the option doesn't exist, the value will be discarded.
+		// We do this because we cannot infer the type of the value.
+		opt.Value = DiscardValue
+		*optSet = append(*optSet, opt)
 	}
 
-	if _, err := dec.Token(); err != nil {
+	t, err = dec.Token()
+	if err != nil {
 		return xerrors.Errorf("read array close bracket: %w", err)
 	}
+	if t != json.Delim(']') {
+		return xerrors.Errorf("expected array close bracket, got %q", t)
+	}
+
 	return nil
-}
-
-func prepareJSONOption(current Option, entry decodedJSONOption) (Option, func(), error) {
-	next := Option(entry.optionNoMethods)
-	next.Value = current.Value
-	if len(entry.Value) == 0 || bytes.Equal(entry.Value, []byte("null")) {
-		next.ValueSource = current.ValueSource
-		return next, nil, nil
-	}
-
-	stage, staged := stageOptionValue(current.Value)
-	value := current.Value
-	if staged {
-		value = stage.value
-	}
-	_, validates := value.(validatable)
-	if staged && validates && next.ValueSource == ValueSourceNone && isUnsetJSONValue(entry.Value, stage.zero) {
-		next.ValueSource = current.ValueSource
-		return next, nil, nil
-	}
-	if err := json.Unmarshal(entry.Value, &value); err != nil {
-		return Option{}, nil, xerrors.Errorf("decode option %q value: %w", current.Name, err)
-	}
-	if validator, ok := value.(validatable); ok && (staged || next.ValueSource != ValueSourceNone) {
-		if err := validator.runValidate(); err != nil {
-			return Option{}, nil, xerrors.Errorf("validate option %q value: %w", current.Name, err)
-		}
-	}
-	if staged {
-		return next, stage.commit, nil
-	}
-	next.Value = value
-	return next, nil, nil
-}
-
-func isUnsetJSONValue(raw json.RawMessage, zero pflag.Value) bool {
-	encoded, err := json.Marshal(zero)
-	if err != nil {
-		return false
-	}
-	var compact bytes.Buffer
-	return json.Compact(&compact, raw) == nil && bytes.Equal(compact.Bytes(), encoded)
 }
 
 // Add adds the given Options to the OptionSet.
