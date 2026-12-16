@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,13 +48,14 @@ func (i *Validator[T]) Set(input string) error {
 	if err != nil {
 		return err
 	}
-	if i.validate != nil {
-		err = i.validate(i.Value)
-		if err != nil {
-			return err
-		}
+	return i.runValidate()
+}
+
+func (i *Validator[T]) runValidate() error {
+	if i.validate == nil {
+		return nil
 	}
-	return nil
+	return i.validate(i.Value)
 }
 
 func (i *Validator[T]) Type() string {
@@ -69,7 +71,14 @@ func (i *Validator[T]) MarshalYAML() (interface{}, error) {
 }
 
 func (i *Validator[T]) UnmarshalYAML(n *yaml.Node) error {
-	return n.Decode(i.Value)
+	return applyOptionYAMLValue(i, n)
+}
+
+func (i *Validator[T]) decodeYAML(n *yaml.Node) error {
+	if err := n.Decode(i.Value); err != nil {
+		return err
+	}
+	return i.runValidate()
 }
 
 func (i *Validator[T]) MarshalJSON() ([]byte, error) {
@@ -81,6 +90,104 @@ func (i *Validator[T]) UnmarshalJSON(b []byte) error {
 }
 
 func (i *Validator[T]) Underlying() pflag.Value { return i.Value }
+
+type optionValueStage struct {
+	value  pflag.Value
+	commit func()
+}
+
+// stageOptionValue copies values whose mutable storage Serpent controls.
+// Custom values and Struct payloads can contain state Serpent cannot copy.
+func stageOptionValue(value pflag.Value) (optionValueStage, bool) {
+	switch value := value.(type) {
+	case interface {
+		stageValue() (optionValueStage, bool)
+	}:
+		return value.stageValue()
+	case *Enum:
+		if value == nil || value.Value == nil {
+			return optionValueStage{}, false
+		}
+		candidate := EnumOf(new(string), value.Choices...)
+		*candidate.Value = *value.Value
+		return optionValueStage{
+			value: candidate,
+			commit: func() {
+				value.Choices = candidate.Choices
+				if candidate.Value == nil {
+					*value.Value = ""
+				} else {
+					*value.Value = *candidate.Value
+				}
+			},
+		}, true
+	case *EnumArray:
+		if value == nil || value.Value == nil {
+			return optionValueStage{}, false
+		}
+		candidate := EnumArrayOf(new([]string), value.Choices...)
+		*candidate.Value = slices.Clone(*value.Value)
+		return optionValueStage{
+			value: candidate,
+			commit: func() {
+				value.Choices = candidate.Choices
+				if candidate.Value == nil {
+					*value.Value = nil
+				} else {
+					*value.Value = *candidate.Value
+				}
+			},
+		}, true
+	case *StringArray:
+		if value == nil {
+			return optionValueStage{}, false
+		}
+		candidate := slices.Clone(*value)
+		return optionValueStage{
+			value:  &candidate,
+			commit: func() { *value = candidate },
+		}, true
+	case *Int64, *Float64, *Bool, *String, *Duration, *URL, *HostPort,
+		*Regexp, *YAMLConfigPath, *UUID, *Email, *IP, *CIDR, *Hostname:
+		binding := reflect.ValueOf(value)
+		if binding.IsNil() {
+			return optionValueStage{}, false
+		}
+		candidate := reflect.New(binding.Type().Elem())
+		candidate.Elem().Set(binding.Elem())
+		return optionValueStage{
+			value:  candidate.Interface().(pflag.Value),
+			commit: func() { binding.Elem().Set(candidate.Elem()) },
+		}, true
+	default:
+		return optionValueStage{}, false
+	}
+}
+
+func (i *Validator[T]) stageValue() (optionValueStage, bool) {
+	if i == nil {
+		return optionValueStage{}, false
+	}
+	stage, ok := stageOptionValue(i.Value)
+	if ok {
+		stage.value = Validate(stage.value.(T), i.validate)
+	}
+	return stage, ok
+}
+
+// unmarshalOptionJSONValue decodes data into value through a staged copy when
+// possible, so a decode error leaves the bound storage unchanged.
+func unmarshalOptionJSONValue(value *pflag.Value, data []byte) error {
+	stage, ok := stageOptionValue(*value)
+	if !ok {
+		return json.Unmarshal(data, value)
+	}
+	if err := json.Unmarshal(data, stage.value); err != nil {
+		return err
+	}
+	stage.commit()
+	return nil
+}
 
 // values.go contains a standard set of value types that can be used as
 // Option Values.
@@ -642,8 +749,12 @@ func (*YAMLConfigPath) Type() string {
 	return "yaml-config-path"
 }
 
-var _ pflag.SliceValue = (*EnumArray)(nil)
-var _ pflag.Value = (*EnumArray)(nil)
+var (
+	_ pflag.SliceValue = (*EnumArray)(nil)
+	_ pflag.Value      = (*EnumArray)(nil)
+	_ yaml.Marshaler   = (*EnumArray)(nil)
+	_ yaml.Unmarshaler = (*EnumArray)(nil)
+)
 
 type EnumArray struct {
 	Choices []string
@@ -705,6 +816,33 @@ func (e *EnumArray) String() string {
 
 func (e *EnumArray) Type() string {
 	return fmt.Sprintf("enum-array[%v]", strings.Join(e.Choices, "\\|"))
+}
+
+func (e *EnumArray) MarshalYAML() (interface{}, error) {
+	seq := yaml.Node{Kind: yaml.SequenceNode}
+	for _, v := range *e.Value {
+		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: v})
+	}
+	return seq, nil
+}
+
+func (e *EnumArray) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		return e.Set(n.Value)
+	case yaml.SequenceNode:
+		var ss []string
+		if err := n.Decode(&ss); err != nil {
+			return err
+		}
+		if len(ss) == 0 {
+			*e.Value = nil
+			return nil
+		}
+		return e.Replace(ss)
+	default:
+		return xerrors.Errorf("unexpected node kind %v for %s", n.Kind, e.Type())
+	}
 }
 
 func EnumArrayOf(v *[]string, choices ...string) *EnumArray {

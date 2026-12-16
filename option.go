@@ -166,7 +166,7 @@ OptionSetDecodeLoop:
 		for optIndex, have := range *optSet {
 			if have.Name == opt.Name {
 				if jValue != nil {
-					err := json.Unmarshal(jValue, &(*optSet)[optIndex].Value)
+					err := unmarshalOptionJSONValue(&(*optSet)[optIndex].Value, jValue)
 					if err != nil {
 						return xerrors.Errorf("decode option %q value: %w", have.Name, err)
 					}

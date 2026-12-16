@@ -10,6 +10,23 @@ import (
 	serpent "github.com/coder/serpent"
 )
 
+func TestOptionSet_JSONDecodeErrorLeavesValueUnchanged(t *testing.T) {
+	t.Parallel()
+
+	backing := []string{"original", "tail"}
+	values := backing[:1]
+	opts := serpent.OptionSet{{Name: "Values", Value: serpent.StringArrayOf(&values)}}
+
+	err := json.Unmarshal([]byte(`[{"name":"Values","value":["overwritten",1]}]`), &opts)
+	require.ErrorContains(t, err, `decode option "Values" value`)
+	require.Equal(t, []string{"original"}, values)
+	require.Equal(t, []string{"original", "tail"}, backing)
+
+	require.NoError(t, json.Unmarshal([]byte(`[{"name":"Values","value":["accepted","new"]}]`), &opts))
+	require.Equal(t, []string{"accepted", "new"}, values)
+	require.Equal(t, []string{"original", "tail"}, backing)
+}
+
 func TestOptionSet_ParseFlags(t *testing.T) {
 	t.Parallel()
 

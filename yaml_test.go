@@ -1,11 +1,14 @@
 package serpent_test
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/xerrors"
 	"gopkg.in/yaml.v3"
 
 	"github.com/coder/serpent"
@@ -199,3 +202,78 @@ func TestOptionSet_YAMLIsomorphism(t *testing.T) {
 		})
 	}
 }
+
+func TestOptionSet_YAMLErrors(t *testing.T) {
+	t.Parallel()
+
+	const doc = `count: abc
+bogus: 1
+server:
+  address: [x]
+  nope: 2
+enabled: maybe
+`
+	type position struct {
+		path   string
+		line   int
+		column int
+	}
+	want := []position{
+		{path: "count", line: 1, column: 8},
+		{path: "bogus", line: 2, column: 1},
+		{path: "server.address", line: 4, column: 12},
+		{path: "server.nope", line: 5, column: 3},
+		{path: "enabled", line: 6, column: 10},
+	}
+
+	newOptions := func() serpent.OptionSet {
+		server := &serpent.Group{Name: "Server", YAML: "server"}
+		return serpent.OptionSet{
+			{Name: "Enabled", YAML: "enabled", Value: new(serpent.Bool)},
+			{Name: "Address", YAML: "address", Group: server, Value: new(serpent.String)},
+			{Name: "Count", YAML: "count", Value: new(serpent.Int64)},
+		}
+	}
+
+	const runs = 50
+	for range runs {
+		var n yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(doc), &n))
+		opts := newOptions()
+		err := opts.UnmarshalYAML(&n)
+		require.Error(t, err)
+
+		yerrs := serpent.YAMLErrors(err)
+		got := make([]position, 0, len(yerrs))
+		for _, ye := range yerrs {
+			got = append(got, position{path: ye.Path, line: ye.Line, column: ye.Column})
+		}
+		require.Equal(t, want, got)
+
+		require.True(t, strings.HasPrefix(yerrs[0].Error(), `setting "count": `), yerrs[0].Error())
+		require.Equal(t, `unknown option "bogus"`, yerrs[1].Error())
+		require.Equal(t, `unknown option "server.nope"`, yerrs[3].Error())
+	}
+}
+
+func TestYAMLErrors_Unwrapping(t *testing.T) {
+	t.Parallel()
+
+	require.Nil(t, serpent.YAMLErrors(nil))
+	require.Nil(t, serpent.YAMLErrors(errors.New("plain")))
+
+	var port int64
+	opts := serpent.OptionSet{{Name: "Port", YAML: "port", Value: serpent.Validate(serpent.Int64Of(&port), func(*serpent.Int64) error {
+		return errYAMLTestSentinel
+	})}}
+	var n yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("port: 1\n"), &n))
+	err := xerrors.Errorf("applying yaml: %w", opts.UnmarshalYAML(&n))
+
+	yerrs := serpent.YAMLErrors(err)
+	require.Len(t, yerrs, 1)
+	require.Equal(t, "port", yerrs[0].Path)
+	require.ErrorIs(t, err, errYAMLTestSentinel)
+}
+
+var errYAMLTestSentinel = errors.New("sentinel")
