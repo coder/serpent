@@ -141,6 +141,35 @@ schema, err := opts.JSONSchema(serpent.JSONSchemaOptions{
 `$schema` and a root `additionalProperties: false` are always emitted. `ID` (`$id`), `Title`, `Description` and `Comment` (`$comment`) are optional and are omitted when empty.
 Set `Strict: true` to return an error instead of logging a warning when an option's type can't be described precisely.
 
+Each option property also says how the option is set outside the config file. These `x-` keywords are annotations: validators ignore them and `LintJSONSchema` never counts them as constraints.
+
+| Keyword | Emitted when | Value |
+|---|---|---|
+| `x-env` | `Option.Env` is set | The environment variable, e.g. `APP_PORT` |
+| `x-flag` | `Option.Flag` is set | The long flag name without dashes, e.g. `port` |
+| `deprecated` | `Option.UseInstead` is set | `true` |
+| `x-use-instead` | `Option.UseInstead` names a replacement with a YAML key or a flag | Each replacement's YAML path (e.g. `server.address`), or `--<flag>` when it has no YAML key |
+
+Two hooks let a caller apply its own policy and metadata:
+
+```go
+schema, err := opts.JSONSchema(serpent.JSONSchemaOptions{
+	// Leave hidden options out of the schema. Nil includes every option.
+	Include: func(opt serpent.Option) bool { return !opt.Hidden },
+	// Called for each included option after the built-in keywords are set.
+	Annotate: func(opt serpent.Option, path string, schema map[string]any) error {
+		if opt.Annotations.IsSet("secret") {
+			schema["x-secret"] = true
+			schema["writeOnly"] = true
+			delete(schema, "default")
+		}
+		return nil
+	},
+})
+```
+
+`Include` only sees options with a YAML key, and a group appears only if it holds an included option. `Annotate` receives the option's dotted YAML path and may add, change or delete any keyword; an error it returns stops generation. The schema is linted after `Annotate` runs, so `Strict` still catches a hook that removes a constraint.
+
 Value types with a shared syntax are emitted once under the root `$defs` and referenced with `$ref`. Only the definitions a schema uses are emitted:
 
 | `$defs` name | Go types | Schema |

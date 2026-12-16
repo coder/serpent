@@ -71,13 +71,13 @@ func (i SchemaIssue) Error() string {
 	return message
 }
 
-// schemaAnnotationKeywords never constrain a value, so a schema made only of
-// them accepts anything.
 const (
 	schemaTypeObject = "object"
 	schemaTypeArray  = "array"
 )
 
+// schemaAnnotationKeywords never constrain a value, so a schema made only of
+// them (and x-* extension keywords) accepts anything.
 var schemaAnnotationKeywords = []string{"title", "description", "default", "deprecated", "examples", "$comment", "readOnly", "writeOnly"}
 
 // LintJSONSchema reports unconstrained values and objects in schema-valued
@@ -193,11 +193,17 @@ func schemaIssueKind(s map[string]any) (SchemaIssueKind, bool) {
 
 func schemaAnnotationsOnly(s map[string]any) bool {
 	for keyword := range s {
-		if !slices.Contains(schemaAnnotationKeywords, keyword) {
+		if !schemaAnnotationKeyword(keyword) {
 			return false
 		}
 	}
 	return true
+}
+
+// schemaAnnotationKeyword reports whether keyword is an annotation. Extension
+// keywords (x-*) carry metadata for tools and never constrain a value.
+func schemaAnnotationKeyword(keyword string) bool {
+	return strings.HasPrefix(keyword, "x-") || slices.Contains(schemaAnnotationKeywords, keyword)
 }
 
 func schemaStrings(value any) []string {

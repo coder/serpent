@@ -69,6 +69,8 @@ func TestLintJSONSchema(t *testing.T) {
 		}},
 		{name: "array in anyOf", schema: map[string]any{"anyOf": []any{map[string]any{"type": "array"}, map[string]any{"type": "null"}}}, want: []serpent.SchemaIssue{{Path: "/anyOf/0", Kind: serpent.SchemaIssueUnconstrainedArray}}},
 		{name: "typed with annotations", schema: map[string]any{"type": "string", "description": "x"}},
+		{name: "typed with extension keywords", schema: map[string]any{"type": "string", "x-env": "APP_TOKEN", "x-secret": true, "writeOnly": true}},
+		{name: "extension keywords only", schema: map[string]any{"title": "t", "x-env": "APP_VALUE", "x-flag": "value", "x-use-instead": []any{"other"}, "writeOnly": true}, want: []serpent.SchemaIssue{{Kind: serpent.SchemaIssueUnconstrainedValue}}},
 		{name: "enum with annotations", schema: map[string]any{"enum": []any{"a", "b"}, "description": "x"}},
 		{name: "resolved ref", schema: map[string]any{
 			"$defs":      map[string]any{"duration": map[string]any{"type": "string"}},

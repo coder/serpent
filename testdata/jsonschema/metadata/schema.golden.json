@@ -5,13 +5,19 @@
     "oldPort": {
       "deprecated": true,
       "title": "Old Port",
-      "type": "integer"
+      "type": "integer",
+      "x-env": "APP_OLD_PORT",
+      "x-use-instead": [
+        "port"
+      ]
     },
     "port": {
       "default": 8080,
       "description": "Port to listen on.",
       "title": "Port",
-      "type": "integer"
+      "type": "integer",
+      "x-env": "APP_PORT",
+      "x-flag": "port"
     },
     "secretMode": {
       "default": true,

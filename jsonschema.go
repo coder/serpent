@@ -35,7 +35,21 @@ type JSONSchemaOptions struct {
 	Description string
 	// Comment displays as "$comment" in schema, is an optional field to supply.
 	Comment string
+	// Include filter function whether an option with a YAML key appears in the schema.
+	Include func(opt Option) bool
+	// Annotate is called for each included option after the built-in keywords are set.
+	// It may add, change or delete keywords in schema.
+	Annotate func(opt Option, path string, schema map[string]any) error
 }
+
+const (
+	// SchemaKeywordEnv names the environment variable that sets an option.
+	SchemaKeywordEnv = "x-env"
+	// SchemaKeywordFlag names the long flag (without dashes) that sets an option.
+	SchemaKeywordFlag = "x-flag"
+	// SchemaKeywordUseInstead lists the replacements of a deprecated option
+	SchemaKeywordUseInstead = "x-use-instead"
+)
 
 // JSONSchema describes YAML configuration using JSON Schema Draft 2020-12.
 // Unconstrained loosely defined types produce a warning and a weaker schema unless Strict is set.
@@ -53,7 +67,7 @@ func (optSet OptionSet) JSONSchema(o JSONSchemaOptions) (map[string]any, error) 
 	groups := map[string]map[string]any{}
 	occupied := map[string]bool{}
 	for _, opt := range optSet {
-		if opt.YAML == "" {
+		if opt.YAML == "" || (o.Include != nil && !o.Include(opt)) {
 			continue
 		}
 		var ancestry []*Group
@@ -97,9 +111,7 @@ func (optSet OptionSet) JSONSchema(o JSONSchemaOptions) (map[string]any, error) 
 		}
 		schema, fresh := builder.schemaValue(value, path)
 		schemaMetadata(schema, opt.Name, opt.Description)
-		if len(opt.UseInstead) > 0 {
-			schema["deprecated"] = true
-		}
+		schemaOptionKeywords(schema, opt)
 		if opt.Default != "" && fresh != nil {
 			if err := fresh.Set(opt.Default); err != nil {
 				return nil, fmt.Errorf("default for %q: %w", path, err)
@@ -120,6 +132,11 @@ func (optSet OptionSet) JSONSchema(o JSONSchemaOptions) (map[string]any, error) 
 				return nil, fmt.Errorf("default for %q: %w", path, err)
 			}
 			schema["default"] = decoded
+		}
+		if o.Annotate != nil {
+			if err := o.Annotate(opt, path, schema); err != nil {
+				return nil, fmt.Errorf("annotate %q: %w", path, err)
+			}
 		}
 		parent["properties"].(map[string]any)[opt.YAML] = schema
 	}
@@ -162,6 +179,32 @@ func schemaMetadata(s map[string]any, title, description string) {
 	}
 	if description != "" {
 		s["description"] = description
+	}
+}
+
+// schemaOptionKeywords adds the deprecation and x- keywords that describe how
+// an option is set outside the config file.
+func schemaOptionKeywords(s map[string]any, opt Option) {
+	if opt.Env != "" {
+		s[SchemaKeywordEnv] = opt.Env
+	}
+	if opt.Flag != "" {
+		s[SchemaKeywordFlag] = opt.Flag
+	}
+	if len(opt.UseInstead) == 0 {
+		return
+	}
+	s["deprecated"] = true
+	var replacements []string
+	for _, replacement := range opt.UseInstead {
+		if path := replacement.YAMLPath(); path != "" {
+			replacements = append(replacements, path)
+		} else if replacement.Flag != "" {
+			replacements = append(replacements, "--"+replacement.Flag)
+		}
+	}
+	if len(replacements) > 0 {
+		s[SchemaKeywordUseInstead] = replacements
 	}
 }
 

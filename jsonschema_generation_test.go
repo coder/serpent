@@ -2,6 +2,7 @@ package serpent_test
 
 import (
 	"bytes"
+	"errors"
 	"log"
 	"net/netip"
 	"testing"
@@ -337,4 +338,123 @@ func TestJSONSchema_RootMetadata(t *testing.T) {
 			require.NotContains(t, generated, key)
 		}
 	})
+}
+
+func TestJSONSchema_OptionKeywords(t *testing.T) {
+	t.Parallel()
+	server := &serpent.Group{Name: "Server", YAML: "server"}
+	address := serpent.Option{Name: "Address", Flag: "address", Env: "APP_ADDRESS", YAML: "address", Group: server, Value: new(serpent.String)}
+	listen := serpent.Option{Name: "Listen", Flag: "listen", Value: new(serpent.String)}
+	opts := serpent.OptionSet{
+		address,
+		{Name: "Old Address", Flag: "old-address", Env: "APP_OLD_ADDRESS", YAML: "oldAddress", UseInstead: []serpent.Option{address, listen, {Name: "Unnamed"}}, Value: new(serpent.String)},
+		{Name: "Old Timeout", YAML: "oldTimeout", UseInstead: []serpent.Option{{Name: "Other"}}, Value: new(serpent.Duration)},
+		{Name: "Plain", YAML: "plain", Value: new(serpent.Bool)},
+	}
+	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{Strict: true})
+	require.NoError(t, err)
+	props := generated["properties"].(map[string]any)
+	require.Equal(t, map[string]any{
+		"title":  "Address",
+		"type":   []string{"string", "null"},
+		"x-env":  "APP_ADDRESS",
+		"x-flag": "address",
+	}, props["server"].(map[string]any)["properties"].(map[string]any)["address"])
+	require.Equal(t, map[string]any{
+		"title":         "Old Address",
+		"type":          []string{"string", "null"},
+		"deprecated":    true,
+		"x-env":         "APP_OLD_ADDRESS",
+		"x-flag":        "old-address",
+		"x-use-instead": []string{"server.address", "--listen"},
+	}, props["oldAddress"])
+	require.Equal(t, map[string]any{"$ref": "#/$defs/duration", "title": "Old Timeout", "deprecated": true}, props["oldTimeout"])
+	require.Equal(t, map[string]any{"title": "Plain", "type": "boolean"}, props["plain"])
+	require.Empty(t, serpent.LintJSONSchema(generated))
+}
+
+func TestJSONSchema_Annotate(t *testing.T) {
+	t.Parallel()
+	group := &serpent.Group{Name: "Auth", YAML: "auth"}
+	opts := serpent.OptionSet{
+		{Name: "Token", Env: "APP_TOKEN", YAML: "token", Group: group, Default: "changeme", Annotations: serpent.Annotations{}.Mark("secret", "true"), Value: new(serpent.String)},
+		{Name: "Timeout", YAML: "timeout", Default: "1m", Value: new(serpent.Duration)},
+		{Name: "Flag Only", Flag: "flag-only", Value: new(serpent.String)},
+	}
+	var calls []string
+	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{
+		Strict: true,
+		Annotate: func(opt serpent.Option, path string, schema map[string]any) error {
+			calls = append(calls, path)
+			require.Equal(t, opt.YAMLPath(), path)
+			if opt.Annotations.IsSet("secret") {
+				// Built-in keywords are already present.
+				require.Equal(t, "APP_TOKEN", schema["x-env"])
+				require.Equal(t, "changeme", schema["default"])
+				delete(schema, "default")
+				schema["x-secret"] = true
+				schema["writeOnly"] = true
+			}
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"auth.token", "timeout"}, calls)
+	props := generated["properties"].(map[string]any)
+	require.Equal(t, map[string]any{
+		"title":     "Token",
+		"type":      []string{"string", "null"},
+		"x-env":     "APP_TOKEN",
+		"x-secret":  true,
+		"writeOnly": true,
+	}, props["auth"].(map[string]any)["properties"].(map[string]any)["token"])
+	require.Equal(t, "1m0s", props["timeout"].(map[string]any)["default"])
+	require.Empty(t, serpent.LintJSONSchema(generated))
+	sch, err := compileSchema(t, marshalSchemaForGolden(t, generated))
+	require.NoError(t, err)
+	require.NoError(t, validateWithSchema(t, sch, []byte(`auth: {token: secret}`)))
+
+	t.Run("error", func(t *testing.T) {
+		t.Parallel()
+		errAnnotate := errors.New("annotate failed")
+		generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{
+			Annotate: func(serpent.Option, string, map[string]any) error { return errAnnotate },
+		})
+		require.Nil(t, generated)
+		require.ErrorIs(t, err, errAnnotate)
+		require.ErrorContains(t, err, "auth.token")
+	})
+}
+
+func TestJSONSchema_Include(t *testing.T) {
+	t.Parallel()
+	internal := &serpent.Group{Name: "Internal", YAML: "internal"}
+	opts := serpent.OptionSet{
+		{Name: "Name", YAML: "name", Value: new(serpent.String)},
+		{Name: "Secret Mode", YAML: "secretMode", Hidden: true, Value: new(serpent.Bool)},
+		{Name: "Debug", YAML: "debug", Group: internal, Hidden: true, Value: new(serpent.Bool)},
+	}
+	visible := func(opt serpent.Option) bool { return !opt.Hidden }
+
+	all, err := opts.JSONSchema(serpent.JSONSchemaOptions{})
+	require.NoError(t, err)
+	require.Len(t, all["properties"], 3)
+
+	var annotated []string
+	filtered, err := opts.JSONSchema(serpent.JSONSchemaOptions{
+		Include: visible,
+		Annotate: func(_ serpent.Option, path string, _ map[string]any) error {
+			annotated = append(annotated, path)
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"name"}, annotated)
+	props := filtered["properties"].(map[string]any)
+	require.Len(t, props, 1)
+	require.Contains(t, props, "name")
+	require.NotContains(t, props, "internal", "a group with no included options is left out")
+	sch, err := compileSchema(t, marshalSchemaForGolden(t, filtered))
+	require.NoError(t, err)
+	require.Error(t, validateWithSchema(t, sch, []byte(`secretMode: true`)))
 }

@@ -199,7 +199,7 @@ func schemaCases() []schemaCase {
 							return nil
 						}),
 					},
-					{Name: "Old Port", YAML: "oldPort", UseInstead: []serpent.Option{{Name: "Port"}}, Value: new(serpent.Int64)},
+					{Name: "Old Port", YAML: "oldPort", Env: "APP_OLD_PORT", UseInstead: []serpent.Option{{Name: "Port", Flag: "port", YAML: "port"}}, Value: new(serpent.Int64)},
 					{Name: "Secret Mode", YAML: "secretMode", Hidden: true, Default: "true", Value: new(serpent.Bool)},
 					{Name: "Tags", YAML: "tags", Default: "a,b", Value: new(serpent.StringArray)},
 					{Name: "Flag Only", Flag: "flag-only", Value: new(serpent.String)},
