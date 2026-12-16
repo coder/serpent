@@ -2,6 +2,7 @@ package serpent_test
 
 import (
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -277,3 +278,65 @@ func TestYAMLErrors_Unwrapping(t *testing.T) {
 }
 
 var errYAMLTestSentinel = errors.New("sentinel")
+
+// TestOptionSet_YAMLNullSpellings pins how each value type handles the YAML
+// null spellings. An empty value reaches Set as "", while explicit null, ~ and
+// JSON null reach it as literal text. The generated JSON Schema relies on this
+// table to decide where null is safe to accept.
+func TestOptionSet_YAMLNullSpellings(t *testing.T) {
+	t.Parallel()
+
+	const (
+		empty    = "k:"
+		null     = "k: null"
+		tilde    = "k: ~"
+		jsonNull = `{"k": null}`
+	)
+	spellings := []string{empty, null, tilde, jsonNull}
+	all := func(accepted bool) map[string]bool {
+		m := map[string]bool{}
+		for _, s := range spellings {
+			m[s] = accepted
+		}
+		return m
+	}
+	onlyEmpty := map[string]bool{empty: true, null: false, tilde: false, jsonNull: false}
+
+	type kid struct {
+		Name string `yaml:"name"`
+	}
+	for _, tc := range []struct {
+		name     string
+		value    func() pflag.Value
+		accepted map[string]bool
+	}{
+		{name: "String", value: func() pflag.Value { return new(serpent.String) }, accepted: all(true)},
+		{name: "URL", value: func() pflag.Value { return serpent.URLOf(new(url.URL)) }, accepted: all(true)},
+		{name: "Regexp", value: func() pflag.Value { return new(serpent.Regexp) }, accepted: all(true)},
+		{name: "StringArray", value: func() pflag.Value { return new(serpent.StringArray) }, accepted: all(true)},
+		{name: "StructSlice", value: func() pflag.Value { return new(serpent.Struct[[]kid]) }, accepted: all(true)},
+		{name: "StructMap", value: func() pflag.Value { return new(serpent.Struct[map[string]string]) }, accepted: all(true)},
+		{name: "Bool", value: func() pflag.Value { return new(serpent.Bool) }, accepted: onlyEmpty},
+		{name: "EnumArray", value: func() pflag.Value { return serpent.EnumArrayOf(new([]string), "a") }, accepted: onlyEmpty},
+		{name: "Int64", value: func() pflag.Value { return new(serpent.Int64) }, accepted: all(false)},
+		{name: "Float64", value: func() pflag.Value { return new(serpent.Float64) }, accepted: all(false)},
+		{name: "Duration", value: func() pflag.Value { return new(serpent.Duration) }, accepted: all(false)},
+		{name: "HostPort", value: func() pflag.Value { return new(serpent.HostPort) }, accepted: all(false)},
+		{name: "Enum", value: func() pflag.Value { return serpent.EnumOf(new(string), "a") }, accepted: all(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, spelling := range spellings {
+				opts := serpent.OptionSet{{Name: "K", YAML: "k", Value: tc.value()}}
+				var n yaml.Node
+				require.NoError(t, yaml.Unmarshal([]byte(spelling), &n))
+				err := opts.UnmarshalYAML(&n)
+				if tc.accepted[spelling] {
+					require.NoError(t, err, "spelling %q", spelling)
+				} else {
+					require.Error(t, err, "spelling %q", spelling)
+				}
+			}
+		})
+	}
+}

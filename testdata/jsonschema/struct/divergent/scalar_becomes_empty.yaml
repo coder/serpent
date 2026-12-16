@@ -1,0 +1,2 @@
+# reason: Struct.UnmarshalYAML treats any node without children (including a scalar) as an empty slice.
+kids: notalist

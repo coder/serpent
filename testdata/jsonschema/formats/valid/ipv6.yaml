@@ -1,0 +1,2 @@
+bind: "::1"
+network: "fd00::/8"

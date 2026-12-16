@@ -1,0 +1,4 @@
+# reason: yaml.v3 decodes structs non-strictly and ignores unknown fields.
+kids:
+  - name: jill
+    pet: dog

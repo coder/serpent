@@ -1,0 +1,3 @@
+# reason: netip.Addr.UnmarshalText accepts "" as the zero address; the ip def requires an address.
+config:
+  addr: ""

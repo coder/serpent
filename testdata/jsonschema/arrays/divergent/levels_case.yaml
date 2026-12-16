@@ -1,0 +1,2 @@
+# reason: EnumArray matches choices case-insensitively (strings.EqualFold).
+levels: [DEBUG]

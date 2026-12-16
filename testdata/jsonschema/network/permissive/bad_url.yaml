@@ -1,0 +1,2 @@
+# reason: url.Parse rejects invalid percent-escapes; JSON Schema format is annotation-only.
+endpoint: "http://example.com/%zz"

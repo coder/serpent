@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "cidr": {
+      "pattern": "^(?:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(?:3[0-2]|[12]?[0-9])|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))$",
+      "type": "string"
+    },
+    "dateTime": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "duration": {
+      "maximum": 0,
+      "minLength": 1,
+      "minimum": 0,
+      "pattern": "^(?:0|(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)w)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)d)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)h)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)m)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)s)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)ms)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)ns)?)$",
+      "type": [
+        "string",
+        "integer"
+      ]
+    },
+    "goDuration": {
+      "minLength": 1,
+      "pattern": "^(?:0|(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)h)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)m)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)s)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)ms)?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)ns)?)$",
+      "type": "string"
+    },
+    "hostname": {
+      "format": "hostname",
+      "maxLength": 253,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$",
+      "type": "string"
+    },
+    "ip": {
+      "anyOf": [
+        {
+          "format": "ipv4"
+        },
+        {
+          "format": "ipv6"
+        }
+      ],
+      "type": "string"
+    },
+    "url": {
+      "format": "uri-reference",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "uuid": {
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "config": {
+      "additionalProperties": false,
+      "properties": {
+        "addr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ip"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "$ref": "#/$defs/dateTime"
+        },
+        "endpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/url"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "host": {
+          "$ref": "#/$defs/hostname"
+        },
+        "id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "interval": {
+          "$ref": "#/$defs/duration"
+        },
+        "network": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/cidr"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout": {
+          "$ref": "#/$defs/goDuration"
+        }
+      },
+      "title": "Config",
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

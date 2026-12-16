@@ -1,0 +1,2 @@
+# reason: serpent parses scalar text with strconv.ParseInt, so quoted numbers are accepted.
+count: "3"

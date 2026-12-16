@@ -1,0 +1,2 @@
+# reason: strconv.ParseBool accepts 1/0.
+enabled: 1

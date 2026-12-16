@@ -1,0 +1,2 @@
+# reason: Enum.Set matches choices case-insensitively (strings.EqualFold).
+level: INFO

@@ -1,0 +1,2 @@
+# reason: str2duration accepts μs (U+03BC); the schema pattern omits microsecond units.
+timeout: 5μs

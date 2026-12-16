@@ -1,0 +1,2 @@
+# reason: String accepts any scalar text, including numbers.
+name: 123

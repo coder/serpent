@@ -1,0 +1,2 @@
+# reason: yaml.v3 decodes numeric scalars into []string.
+names: [1, 2]

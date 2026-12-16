@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "level": {
+      "enum": [
+        "debug",
+        "info",
+        "warn"
+      ],
+      "title": "Level",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

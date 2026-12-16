@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "oldPort": {
+      "deprecated": true,
+      "title": "Old Port",
+      "type": "integer",
+      "x-env": "APP_OLD_PORT",
+      "x-use-instead": [
+        "port"
+      ]
+    },
+    "port": {
+      "default": 8080,
+      "description": "Port to listen on.",
+      "title": "Port",
+      "type": "integer",
+      "x-env": "APP_PORT",
+      "x-flag": "port"
+    },
+    "secretMode": {
+      "default": true,
+      "title": "Secret Mode",
+      "type": "boolean"
+    },
+    "tags": {
+      "default": [
+        "a",
+        "b"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}
