@@ -260,24 +260,46 @@ func mapYAMLNodes(parent *yaml.Node) (map[string]yamlEntry, error) {
 }
 
 func (o *Option) setFromYAMLNode(n *yaml.Node) error {
+	if err := applyOptionYAMLValue(o.Value, n); err != nil {
+		return err
+	}
 	o.ValueSource = ValueSourceYAML
-	if um, ok := o.Value.(yaml.Unmarshaler); ok {
+	return nil
+}
+
+func applyOptionYAMLValue(value pflag.Value, n *yaml.Node) error {
+	stage, ok := stageOptionValue(value)
+	if !ok {
+		return decodeOptionYAMLValue(value, n)
+	}
+	if err := decodeOptionYAMLValue(stage.value, n); err != nil {
+		return err
+	}
+	stage.commit()
+	return nil
+}
+
+func decodeOptionYAMLValue(value pflag.Value, n *yaml.Node) error {
+	if validator, ok := value.(interface{ decodeYAML(*yaml.Node) error }); ok {
+		return validator.decodeYAML(n)
+	}
+	if um, ok := value.(yaml.Unmarshaler); ok {
 		return um.UnmarshalYAML(n)
 	}
 
 	switch n.Kind {
 	case yaml.ScalarNode:
-		return o.Value.Set(n.Value)
+		return value.Set(n.Value)
 	case yaml.SequenceNode:
 		// We treat empty values as nil for consistency with other option
 		// mechanisms.
 		if len(n.Content) == 0 {
-			if o.Value == nil {
+			if value == nil {
 				return nil
 			}
-			return o.Value.Set("")
+			return value.Set("")
 		}
-		return n.Decode(o.Value)
+		return n.Decode(value)
 	case yaml.MappingNode:
 		return xerrors.Errorf("mapping nodes must implement yaml.Unmarshaler")
 	default:
@@ -286,7 +308,8 @@ func (o *Option) setFromYAMLNode(n *yaml.Node) error {
 }
 
 // UnmarshalYAML converts the given YAML node into the option set.
-// It is isomorphic with ToYAML.
+// Valid options are applied even when other options fail. Custom values and
+// Struct payloads decode in place and may change on error.
 func (optSet *OptionSet) UnmarshalYAML(rootNode *yaml.Node) error {
 	// The rootNode will be a DocumentNode if it's read from a file. We do
 	// not support multiple documents in a single file.

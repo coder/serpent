@@ -179,7 +179,7 @@ func TestValidator_YAML(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var port int64
+			port := int64(8080)
 			opts := serpent.OptionSet{{Name: "Port", YAML: "port", Value: positiveInt64(&port)}}
 
 			err := applyYAML(t, opts, tc.doc)
@@ -193,8 +193,58 @@ func TestValidator_YAML(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, tc.want, port)
 			}
+			if tc.wantErr {
+				require.Equal(t, int64(8080), port)
+				require.Equal(t, serpent.ValueSourceNone, opts[0].ValueSource)
+				require.NoError(t, applyYAML(t, opts, "port: 9090"))
+				require.Equal(t, int64(9090), port)
+			}
+			require.Equal(t, serpent.ValueSourceYAML, opts[0].ValueSource)
 		})
 	}
+}
+
+func TestValidator_YAMLDoesNotModifySharedSliceOnError(t *testing.T) {
+	t.Parallel()
+
+	backing := []string{"original", "tail"}
+	values := backing[:1]
+	rejected := errors.New("rejected slice")
+	validator := serpent.Validate(serpent.StringArrayOf(&values), func(value *serpent.StringArray) error {
+		if value.Value()[0] == "reject" {
+			return rejected
+		}
+		return nil
+	})
+
+	require.ErrorIs(t, yaml.Unmarshal([]byte("[reject, overwritten]"), validator), rejected)
+	require.Equal(t, []string{"original"}, values)
+	require.Equal(t, []string{"original", "tail"}, backing)
+	require.NoError(t, yaml.Unmarshal([]byte("[accepted, new]"), validator))
+	require.Equal(t, []string{"accepted", "new"}, values)
+	require.Equal(t, []string{"original", "tail"}, backing)
+}
+
+func TestOptionSet_YAMLCommitsValidOptions(t *testing.T) {
+	t.Parallel()
+
+	port := int64(8080)
+	var host string
+	opts := serpent.OptionSet{
+		{Name: "Port", YAML: "port", Value: positiveInt64(&port)},
+		{Name: "Host", YAML: "host", Value: serpent.StringOf(&host)},
+	}
+	err := applyYAML(t, opts, "unknown: true\nport: -1\nhost: localhost\n")
+	require.ErrorIs(t, err, errMustBePositive)
+	issues := serpent.YAMLErrors(err)
+	require.Len(t, issues, 2)
+	require.Equal(t, "unknown", issues[0].Path)
+	require.Equal(t, "port", issues[1].Path)
+	require.Equal(t, 2, issues[1].Line)
+	require.Equal(t, int64(8080), port)
+	require.Equal(t, serpent.ValueSourceNone, opts[0].ValueSource)
+	require.Equal(t, "localhost", host)
+	require.Equal(t, serpent.ValueSourceYAML, opts[1].ValueSource)
 }
 
 func TestEnumArray_YAML(t *testing.T) {
@@ -218,6 +268,7 @@ func TestEnumArray_YAML(t *testing.T) {
 		{name: "SequenceReplacesExisting", initial: []string{"info"}, doc: "levels: [debug]", want: []string{"debug"}},
 		{name: "EmptySequence", initial: []string{"info"}, doc: "levels: []", want: nil},
 		{name: "CSVScalar", doc: "levels: debug,info", want: []string{"debug", "info"}},
+		{name: "CSVScalarWithInvalidChoice", initial: []string{"info"}, doc: "levels: debug,trace", wantErr: true, errContains: "invalid choice"},
 		{name: "Null", doc: "levels:", want: nil},
 		{name: "UnknownChoice", doc: "levels: [trace]", wantErr: true, errContains: "invalid choice"},
 		{name: "Mapping", doc: "levels: {a: b}", wantErr: true},
@@ -225,9 +276,12 @@ func TestEnumArray_YAML(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := tc.initial
-			err := applyYAML(t, levelsOption(&got), tc.doc)
+			opts := levelsOption(&got)
+			err := applyYAML(t, opts, tc.doc)
 			if tc.wantErr {
 				require.Error(t, err)
+				require.Equal(t, tc.initial, got)
+				require.Equal(t, serpent.ValueSourceNone, opts[0].ValueSource)
 				if tc.errContains != "" {
 					require.ErrorContains(t, err, tc.errContains)
 				}

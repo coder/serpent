@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +71,10 @@ func (i *Validator[T]) MarshalYAML() (interface{}, error) {
 }
 
 func (i *Validator[T]) UnmarshalYAML(n *yaml.Node) error {
+	return applyOptionYAMLValue(i, n)
+}
+
+func (i *Validator[T]) decodeYAML(n *yaml.Node) error {
 	if err := n.Decode(i.Value); err != nil {
 		return err
 	}
@@ -80,14 +85,102 @@ func (i *Validator[T]) MarshalJSON() ([]byte, error) {
 	return json.Marshal(i.Value)
 }
 
-// UnmarshalJSON does not run the validate func: OptionSet JSON includes unset
-// options with zero values. OptionSet.UnmarshalJSON validates options that
-// have a value source.
+// UnmarshalJSON only decodes the wrapped value. OptionSet.UnmarshalJSON
+// handles validation and the wire representation of unset options.
 func (i *Validator[T]) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, i.Value)
 }
 
 func (i *Validator[T]) Underlying() pflag.Value { return i.Value }
+
+type optionValueStage struct {
+	value  pflag.Value
+	zero   pflag.Value
+	commit func()
+}
+
+// stageOptionValue copies values whose mutable storage Serpent controls.
+// Custom values and Struct payloads can contain state Serpent cannot copy.
+func stageOptionValue(value pflag.Value) (optionValueStage, bool) {
+	switch value := value.(type) {
+	case interface {
+		stageValue() (optionValueStage, bool)
+	}:
+		return value.stageValue()
+	case *Enum:
+		if value == nil || value.Value == nil {
+			return optionValueStage{}, false
+		}
+		candidate := EnumOf(new(string), value.Choices...)
+		*candidate.Value = *value.Value
+		return optionValueStage{
+			value: candidate,
+			zero:  EnumOf(new(string), value.Choices...),
+			commit: func() {
+				value.Choices = candidate.Choices
+				if candidate.Value == nil {
+					*value.Value = ""
+				} else {
+					*value.Value = *candidate.Value
+				}
+			},
+		}, true
+	case *EnumArray:
+		if value == nil || value.Value == nil {
+			return optionValueStage{}, false
+		}
+		candidate := EnumArrayOf(new([]string), value.Choices...)
+		*candidate.Value = slices.Clone(*value.Value)
+		return optionValueStage{
+			value: candidate,
+			zero:  EnumArrayOf(new([]string), value.Choices...),
+			commit: func() {
+				value.Choices = candidate.Choices
+				if candidate.Value == nil {
+					*value.Value = nil
+				} else {
+					*value.Value = *candidate.Value
+				}
+			},
+		}, true
+	case *StringArray:
+		if value == nil {
+			return optionValueStage{}, false
+		}
+		candidate := slices.Clone(*value)
+		return optionValueStage{
+			value:  &candidate,
+			zero:   new(StringArray),
+			commit: func() { *value = candidate },
+		}, true
+	case *Int64, *Float64, *Bool, *String, *Duration, *URL, *HostPort,
+		*Regexp, *YAMLConfigPath, *UUID, *Email, *IP, *CIDR, *Hostname:
+		binding := reflect.ValueOf(value)
+		if binding.IsNil() {
+			return optionValueStage{}, false
+		}
+		candidate := reflect.New(binding.Type().Elem())
+		candidate.Elem().Set(binding.Elem())
+		return optionValueStage{
+			value:  candidate.Interface().(pflag.Value),
+			zero:   reflect.New(binding.Type().Elem()).Interface().(pflag.Value),
+			commit: func() { binding.Elem().Set(candidate.Elem()) },
+		}, true
+	default:
+		return optionValueStage{}, false
+	}
+}
+
+func (i *Validator[T]) stageValue() (optionValueStage, bool) {
+	if i == nil {
+		return optionValueStage{}, false
+	}
+	stage, ok := stageOptionValue(i.Value)
+	if ok {
+		stage.value = Validate(stage.value.(T), i.validate)
+	}
+	return stage, ok
+}
 
 // values.go contains a standard set of value types that can be used as
 // Option Values.
@@ -501,31 +594,6 @@ func (discardValue) Type() string {
 }
 
 func (discardValue) UnmarshalJSON([]byte) error {
-	return nil
-}
-
-// jsonValue is intentionally not exported. It is just used to store the raw JSON
-// data for a value to defer it's unmarshal. It implements the pflag.Value to be
-// usable in an Option.
-type jsonValue json.RawMessage
-
-func (jsonValue) Set(string) error {
-	return xerrors.Errorf("json value is read-only")
-}
-
-func (jsonValue) String() string {
-	return ""
-}
-
-func (jsonValue) Type() string {
-	return "json"
-}
-
-func (j *jsonValue) UnmarshalJSON(data []byte) error {
-	if j == nil {
-		return xerrors.New("json.RawMessage: UnmarshalJSON on nil pointer")
-	}
-	*j = append((*j)[0:0], data...)
 	return nil
 }
 
