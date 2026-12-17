@@ -1,0 +1,148 @@
+.TH "DEMO" 1 "" "Demo v1.0.0" "Demo Manual"
+.SH NAME
+demo \- Demo is a sample CLI.
+.SH SYNOPSIS
+\fBdemo\fR
+.SH DESCRIPTION
+.PP
+Demo is a sample CLI.
+.PP
+Demo is a longer introduction that only the manual shows.
+.PP
+Demo shows how serpent renders man pages.
+.PP
+.nf
+  \- Start a server:
+.fi
+.PP
+.nf
+     $ demo server \-\-http\-address :8080
+.fi
+.PP
+\&.This line starts with a period and a back\eslash.
+.PP
+Non\-ASCII text \[u2014] like this \[u26A0] \[u2014] is escaped.
+.SS Options
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more output.
+.SH COMMANDS
+.PP
+\fBold\fR
+.RS 4
+.PD 0
+.PP
+.PD
+\fBDEPRECATED:\fR Use "demo server" instead.
+.PP
+\fBUSAGE\fR
+.RS 4
+\fBdemo old\fR
+.RE
+.PP
+\fBDESCRIPTION\fR
+.RS 4
+.PD 0
+.PP
+.PD
+An old command.
+.RE
+.RE
+.PP
+\fBserver\fR
+.RS 4
+.PD 0
+.PP
+.PD
+\fBUSAGE\fR
+.RS 4
+\fBdemo server\fR [flags]
+.br
+\fBdemo srv\fR [flags]
+.RE
+.PP
+\fBDESCRIPTION\fR
+.RS 4
+.PD 0
+.PP
+.PD
+Start the demo server.
+.RE
+.PP
+\fBOPTIONS\fR
+.RS 4
+.PD 0
+.TP
+.PD
+\fB\-\-access\-url\fR \fIurl\fR
+The URL that users use to reach the server.
+.TP
+\fB\-\-format\fR \fItext|json\fR
+Output format.
+.br
+Default: \fItext\fR
+.TP
+\fB\-\-old\-format\fR \fIstring\fR
+Output format.
+.br
+\fBDEPRECATED:\fR use \fB\-\-format\fR instead.
+.PP
+\fINetworking Options\fR
+.PP
+Configure how the server listens.
+.TP
+\fBDEMO_READ_TIMEOUT\fR \fIduration\fR
+How long to wait for a request.
+Set to 0 to wait forever.
+.br
+Default: \fI30s\fR
+.RE
+.PP
+\fBcreate\fR
+.RS 4
+.PD 0
+.PP
+.PD
+\fBUSAGE\fR
+.RS 4
+\fBdemo server create\fR <name>
+.RE
+.PP
+\fBDESCRIPTION\fR
+.RS 4
+.PD 0
+.PP
+.PD
+Create a server.
+.RE
+.RE
+.RE
+.SH ENVIRONMENT
+.TP
+\fBDEMO_ACCESS_URL\fR
+Same as \fB\-\-access\-url\fR of \fBdemo server\fR.
+.TP
+\fBDEMO_READ_TIMEOUT\fR
+How long to wait for a request.
+Set to 0 to wait forever.
+.br
+Used by \fBdemo server\fR.
+.TP
+\fBDEMO_VERBOSE\fR
+Same as \fB\-\-verbose\fR.
+.SH FILES
+.TP
+\fI~/.config/demo\fR
+The demo configuration directory.
+.SS "demo server configuration file"
+.PP
+\fBdemo server\fR reads these keys from its YAML configuration file.
+.TP
+\fBaccessURL\fR
+Same as \fB\-\-access\-url\fR of \fBdemo server\fR.
+.TP
+\fBnetworking.readTimeout\fR
+How long to wait for a request.
+Set to 0 to wait forever.
+.br
+Used by \fBdemo server\fR.
