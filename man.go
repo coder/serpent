@@ -26,9 +26,6 @@ type ManOptions struct {
 	// command in WriteManual, such as what the product is. It is not shown in
 	// --help.
 	Description string
-	// Sources says where WriteManual documents environment variables and
-	// YAML keys.
-	Sources ManSources
 	// Files lists files for the FILES section of WriteManual.
 	Files []ManFile
 }
@@ -129,9 +126,9 @@ func (m *manWriter) macro(name string, args ...string) {
 	m.line(strings.Join(parts, " "))
 }
 
-// option writes one option as a tagged paragraph. With inline set, the
-// environment variable and YAML key are listed under the option.
-func (m *manWriter) option(opt Option, inline bool) {
+// option writes one option as a tagged paragraph, with its environment
+// variable and full YAML key path listed under it.
+func (m *manWriter) option(opt Option) {
 	var tags []string
 	if opt.FlagShorthand != "" {
 		tags = append(tags, `\fB\-`+manEscape(opt.FlagShorthand)+`\fR`)
@@ -172,11 +169,11 @@ func (m *manWriter) option(opt Option, inline bool) {
 		m.macro("br")
 		m.line(`\fBDEPRECATED:\fR use ` + strings.Join(names, ", ") + ` instead.`)
 	}
-	if inline && opt.Env != "" && opt.Flag != "" {
+	if opt.Env != "" && opt.Flag != "" {
 		m.macro("br")
 		m.line(`Environment: \fB` + manEscape(opt.Env) + `\fR`)
 	}
-	if inline && opt.YAML != "" {
+	if opt.YAML != "" {
 		m.macro("br")
 		m.line(`YAML: \fB` + manEscape(opt.YAMLPath()) + `\fR`)
 	}

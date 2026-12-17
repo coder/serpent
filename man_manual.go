@@ -6,19 +6,6 @@ import (
 	"strings"
 )
 
-// ManSources says where WriteManual documents the environment variables and
-// YAML keys of options.
-type ManSources int
-
-const (
-	// ManSourcesInline lists an option's environment variable and YAML key
-	// under the option itself.
-	ManSourcesInline ManSources = iota
-	// ManSourcesSections lists environment variables in an ENVIRONMENT
-	// section and YAML keys in a FILES section, as traditional man pages do.
-	ManSourcesSections
-)
-
 // ManFile is an entry in the FILES section of a manual.
 type ManFile struct {
 	Path        string
@@ -28,15 +15,16 @@ type ManFile struct {
 // WriteManual writes one man page that documents root and every visible
 // subcommand, so that "man <root>" covers the whole CLI.
 //
-// The page has NAME, SYNOPSIS, DESCRIPTION (with the root's options) and
-// COMMANDS sections. COMMANDS is an indented tree: each command starts with
-// its own name, followed by its USAGE (one line for the name and one for each
-// alias), DESCRIPTION and OPTIONS, and then its subcommands, indented one more level. With ManSourcesSections, the
-// page also has ENVIRONMENT and FILES sections.
+// The page has NAME, SYNOPSIS, DESCRIPTION (with the root's options), COMMANDS,
+// ENVIRONMENT and FILES sections. COMMANDS is an indented tree: each command
+// starts with its own name, followed by its USAGE (one line for the name and
+// one for each alias), DESCRIPTION and OPTIONS, and then its subcommands,
+// indented one more level. Each option lists its environment variable and full
+// YAML key path, and ENVIRONMENT lists every environment variable again, sorted
+// by name, as git(1) does.
 func WriteManual(w io.Writer, root *Command, opts ManOptions) error {
 	var m manWriter
 	name := root.Name()
-	inline := opts.Sources == ManSourcesInline
 
 	date := ""
 	if !opts.Date.IsZero() {
@@ -86,7 +74,7 @@ func WriteManual(w io.Writer, root *Command, opts ManOptions) error {
 			m.text(strings.ReplaceAll(g.Description, "\n", " "))
 		}
 		for _, opt := range g.Options {
-			m.option(opt, inline)
+			m.option(opt)
 		}
 	}
 
@@ -96,14 +84,12 @@ func WriteManual(w io.Writer, root *Command, opts ManOptions) error {
 		m.macro("SH", "COMMANDS")
 		for _, child := range children {
 			child.Parent = root
-			m.command(child, inline)
+			m.command(child)
 		}
 	}
 
-	if !inline {
-		m.environment(root)
-	}
-	m.files(root, opts.Files, inline)
+	m.environment(root)
+	m.files(opts.Files)
 
 	_, err := io.WriteString(w, m.String())
 	return err
@@ -131,7 +117,7 @@ func (m *manWriter) label(s string) {
 }
 
 // command writes the entry of cmd and, nested inside it, its subcommands.
-func (m *manWriter) command(cmd *Command, inline bool) {
+func (m *manWriter) command(cmd *Command) {
 	m.macro("PP")
 	m.line(`\fB` + manEscape(cmd.Name()) + `\fR`)
 	m.macro("RS", "4")
@@ -175,7 +161,7 @@ func (m *manWriter) command(cmd *Command, inline bool) {
 				m.text(strings.ReplaceAll(g.Description, "\n", " "))
 			}
 			for _, opt := range g.Options {
-				m.option(opt, inline)
+				m.option(opt)
 			}
 		}
 		m.macro("RE")
@@ -183,7 +169,7 @@ func (m *manWriter) command(cmd *Command, inline bool) {
 
 	for _, child := range visibleCommands(cmd.Children) {
 		child.Parent = cmd
-		m.command(child, inline)
+		m.command(child)
 	}
 	m.macro("RE")
 }
@@ -255,22 +241,9 @@ func (m *manWriter) environment(root *Command) {
 	}
 }
 
-// files writes the FILES section: the given files and, unless inline is set,
-// the YAML keys of each command that reads a configuration file.
-func (m *manWriter) files(root *Command, files []ManFile, inline bool) {
-	var byCmd [][]manSourceEntry
-	if !inline {
-		for _, e := range manSources(root) {
-			if e.opt.YAML == "" {
-				continue
-			}
-			if n := len(byCmd); n == 0 || byCmd[n-1][0].cmd != e.cmd {
-				byCmd = append(byCmd, nil)
-			}
-			byCmd[len(byCmd)-1] = append(byCmd[len(byCmd)-1], e)
-		}
-	}
-	if len(files) == 0 && len(byCmd) == 0 {
+// files writes the FILES section from the given files.
+func (m *manWriter) files(files []ManFile) {
+	if len(files) == 0 {
 		return
 	}
 	m.macro("SH", "FILES")
@@ -278,16 +251,5 @@ func (m *manWriter) files(root *Command, files []ManFile, inline bool) {
 		m.macro("TP")
 		m.line(`\fI` + manEscape(f.Path) + `\fR`)
 		m.descriptionLines(f.Description)
-	}
-	for _, entries := range byCmd {
-		sort.SliceStable(entries, func(i, j int) bool { return entries[i].opt.YAMLPath() < entries[j].opt.YAMLPath() })
-		m.macro("SS", manQuote(entries[0].cmd.FullName()+" configuration file"))
-		m.macro("PP")
-		m.line(`\fB` + manEscape(entries[0].cmd.FullName()) + `\fR reads these keys from its YAML configuration file.`)
-		for _, e := range entries {
-			m.macro("TP")
-			m.line(`\fB` + manEscape(e.opt.YAMLPath()) + `\fR`)
-			m.sameAs(e)
-		}
 	}
 }

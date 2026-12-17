@@ -113,54 +113,39 @@ func manSampleCommand() *serpent.Command {
 func TestWriteManual(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		golden  string
-		sources serpent.ManSources
-	}{
-		{golden: "demo.manual-inline.1", sources: serpent.ManSourcesInline},
-		{golden: "demo.manual-sections.1", sources: serpent.ManSourcesSections},
-	} {
-		t.Run(tc.golden, func(t *testing.T) {
-			t.Parallel()
+	var buf bytes.Buffer
+	err := serpent.WriteManual(&buf, manSampleCommand(), serpent.ManOptions{
+		Source:      "Demo v1.0.0",
+		Manual:      "Demo Manual",
+		Description: "Demo is a longer introduction that only the manual shows.",
+		Files: []serpent.ManFile{{
+			Path:        "~/.config/demo",
+			Description: "The demo configuration directory.",
+		}},
+	})
+	require.NoError(t, err)
+	got := buf.Bytes()
 
-			var buf bytes.Buffer
-			err := serpent.WriteManual(&buf, manSampleCommand(), serpent.ManOptions{
-				Source:      "Demo v1.0.0",
-				Manual:      "Demo Manual",
-				Description: "Demo is a longer introduction that only the manual shows.",
-				Sources:     tc.sources,
-				Files: []serpent.ManFile{{
-					Path:        "~/.config/demo",
-					Description: "The demo configuration directory.",
-				}},
-			})
-			require.NoError(t, err)
-			got := buf.Bytes()
-
-			golden := filepath.Join("testdata", "man", tc.golden)
-			if *updateGoldenFiles {
-				require.NoError(t, os.MkdirAll(filepath.Dir(golden), 0o755))
-				require.NoError(t, os.WriteFile(golden, got, 0o600))
-				return
-			}
-			want, err := os.ReadFile(golden)
-			require.NoError(t, err, "run go test -run TestWriteManual -update to create golden files")
-			require.Equal(t, string(want), string(got), "golden file %s is out of date; run go test -run TestWriteManual -update", golden)
-
-			out := string(got)
-			// Subcommands are listed by their own name, not their full name.
-			require.Contains(t, out, "\n\\fBcreate\\fR\n")
-			require.NotContains(t, out, "Hidden commands get no page.")
-			if tc.sources == serpent.ManSourcesSections {
-				require.Contains(t, out, "\n.SH ENVIRONMENT\n")
-				require.Contains(t, out, "networking.readTimeout")
-				require.NotContains(t, out, "Environment: ")
-			} else {
-				require.NotContains(t, out, "\n.SH ENVIRONMENT\n")
-				require.Contains(t, out, "Environment: ")
-			}
-		})
+	golden := filepath.Join("testdata", "man", "demo.manual.1")
+	if *updateGoldenFiles {
+		require.NoError(t, os.MkdirAll(filepath.Dir(golden), 0o755))
+		require.NoError(t, os.WriteFile(golden, got, 0o600))
+		return
 	}
+	want, err := os.ReadFile(golden)
+	require.NoError(t, err, "run go test -run TestWriteManual -update to create golden files")
+	require.Equal(t, string(want), string(got), "golden file %s is out of date; run go test -run TestWriteManual -update", golden)
+
+	out := string(got)
+	// Subcommands are listed by their own name, not their full name.
+	require.Contains(t, out, "\n\\fBcreate\\fR\n")
+	require.NotContains(t, out, "Hidden commands get no page.")
+	// Each option lists its environment variable and YAML key, and the
+	// ENVIRONMENT section lists every environment variable again.
+	require.Contains(t, out, "Environment: \\fBDEMO_VERBOSE\\fR")
+	require.Contains(t, out, "YAML: \\fBnetworking.readTimeout\\fR")
+	require.Contains(t, out, "\n.SH ENVIRONMENT\n")
+	require.Contains(t, out, "\n.SH FILES\n")
 }
 
 func TestWriteManual_Escaping(t *testing.T) {
