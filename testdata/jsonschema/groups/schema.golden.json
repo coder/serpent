@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "server": {
+      "additionalProperties": false,
+      "description": "Server settings.",
+      "properties": {
+        "address": {
+          "title": "Address",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tls": {
+          "additionalProperties": false,
+          "properties": {
+            "certFile": {
+              "title": "Cert File",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "title": "TLS",
+          "type": "object"
+        }
+      },
+      "title": "Server",
+      "type": "object"
+    },
+    "verbose": {
+      "title": "Verbose",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}
