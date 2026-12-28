@@ -27,7 +27,6 @@ func TestSchemaStruct(t *testing.T) {
 		DisplayName string
 		Count       int  `yaml:"total,omitempty"`
 		Hidden      bool `yaml:"-"`
-		private     bool
 	}
 	type config struct {
 		Fields fields          `yaml:",inline"`

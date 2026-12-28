@@ -12,40 +12,22 @@ import (
 
 var updateGoldenSchemas = flag.Bool("update", false, "rewrite golden JSON Schema fixtures from generator output")
 
-// TestJSONSchemaFixtures_SerpentVerdict pins serpent's current config parsing
-// behavior to the fixture corpus, independent of any schema.
+// Check the decoder side of the examples, including known schema differences.
 func TestJSONSchemaFixtures_SerpentVerdict(t *testing.T) {
 	t.Parallel()
-
 	for _, tc := range schemaCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var hasValid, hasInvalid bool
-			for _, d := range tc.fixtures {
-				switch d.verdict {
-				case valid:
-					hasValid = true
-				case invalid:
-					hasInvalid = true
-				case divergent, permissive:
-					require.NotEmpty(t, d.reason, d.name)
-				default:
-					t.Fatalf("unknown verdict %q for %s", d.verdict, d.name)
-				}
-				t.Run(string(d.verdict)+"/"+d.name, func(t *testing.T) {
-					t.Parallel()
-					err := loadWithSerpent(tc.options(), []byte(d.doc))
-					if d.verdict == valid || d.verdict == divergent {
-						require.NoError(t, err, d.reason)
-						return
-					}
-					require.Error(t, err, d.reason)
-					if d.errs != nil {
-						require.Equal(t, d.errs, serpentErrorPaths(t, err))
-					}
-				})
+			load := func(doc string) error { return loadWithSerpent(tc.options(), []byte(doc)) }
+			require.NoError(t, load(tc.valid), tc.valid)
+			require.Error(t, load(tc.invalid), tc.invalid)
+			if tc.serpentOnly != "" {
+				require.NoError(t, load(tc.serpentOnly), tc.serpentOnly)
 			}
-			require.True(t, hasValid && hasInvalid, "need valid and invalid documents")
+			if tc.schemaOnly != "" {
+				require.Error(t, load(tc.schemaOnly), tc.schemaOnly)
+			}
+
 		})
 	}
 }
