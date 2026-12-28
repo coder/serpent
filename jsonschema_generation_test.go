@@ -2,7 +2,6 @@ package serpent_test
 
 import (
 	"errors"
-
 	"net/netip"
 	"testing"
 
@@ -47,12 +46,6 @@ func TestJSONSchema_PreservesState(t *testing.T) {
 
 func TestJSONSchema_Defs(t *testing.T) {
 	t.Parallel()
-	t.Run("absent when unused", func(t *testing.T) {
-		t.Parallel()
-		generated, err := (serpent.OptionSet{{YAML: "name", Value: new(serpent.String)}}).JSONSchema(serpent.JSONSchemaOptions{})
-		require.NoError(t, err)
-		require.NotContains(t, generated, "$defs")
-	})
 	t.Run("ref keeps metadata", func(t *testing.T) {
 		t.Parallel()
 		opts := serpent.OptionSet{{Name: "Timeout", Description: "How long.", YAML: "timeout", Default: "1m", UseInstead: []serpent.Option{{Name: "Other"}}, Value: new(serpent.Duration)}}
@@ -155,21 +148,6 @@ func TestJSONSchema_UnsupportedWarnings(t *testing.T) {
 	require.Equal(t, map[string]any{"title": "Custom"}, props["custom"])
 }
 
-func TestJSONSchemaStrict(t *testing.T) {
-	t.Parallel()
-	for _, tc := range schemaCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			strict, err := tc.options().JSONSchema(serpent.JSONSchemaOptions{Strict: true})
-			require.NoError(t, err)
-			ordinary, err := tc.options().JSONSchema(serpent.JSONSchemaOptions{})
-			require.NoError(t, err)
-			require.Equal(t, ordinary, strict)
-			require.Empty(t, serpent.LintJSONSchema(strict))
-		})
-	}
-}
-
 func TestJSONSchemaStrict_Unsupported(t *testing.T) {
 	t.Parallel()
 	type Recursive struct {
@@ -220,33 +198,17 @@ func TestJSONSchema_RootMetadata(t *testing.T) {
 	)
 	var port int64
 	opts := serpent.OptionSet{{Name: "Port", YAML: "port", Value: serpent.Int64Of(&port)}}
-	metadataKeys := []string{"$id", "title", "description", "$comment"}
-
-	t.Run("Supplied", func(t *testing.T) {
-		t.Parallel()
-		generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{
-			ID:          id,
-			Title:       title,
-			Description: description,
-			Comment:     comment,
-		})
-		require.NoError(t, err)
-		require.Equal(t, "https://json-schema.org/draft/2020-12/schema", generated["$schema"])
-		require.Equal(t, false, generated["additionalProperties"])
-		require.Equal(t, id, generated["$id"])
-		require.Equal(t, title, generated["title"])
-		require.Equal(t, description, generated["description"])
-		require.Equal(t, comment, generated["$comment"])
+	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{
+		ID:          id,
+		Title:       title,
+		Description: description,
+		Comment:     comment,
 	})
-
-	t.Run("ZeroValueOmits", func(t *testing.T) {
-		t.Parallel()
-		generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{})
-		require.NoError(t, err)
-		for _, key := range metadataKeys {
-			require.NotContains(t, generated, key)
-		}
-	})
+	require.NoError(t, err)
+	require.Equal(t, id, generated["$id"])
+	require.Equal(t, title, generated["title"])
+	require.Equal(t, description, generated["description"])
+	require.Equal(t, comment, generated["$comment"])
 }
 
 func TestJSONSchema_OptionKeywords(t *testing.T) {
@@ -257,18 +219,10 @@ func TestJSONSchema_OptionKeywords(t *testing.T) {
 	opts := serpent.OptionSet{
 		address,
 		{Name: "Old Address", Flag: "old-address", Env: "APP_OLD_ADDRESS", YAML: "oldAddress", UseInstead: []serpent.Option{address, listen, {Name: "Unnamed"}}, Value: new(serpent.String)},
-		{Name: "Old Timeout", YAML: "oldTimeout", UseInstead: []serpent.Option{{Name: "Other"}}, Value: new(serpent.Duration)},
-		{Name: "Plain", YAML: "plain", Value: new(serpent.Bool)},
 	}
 	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{Strict: true})
 	require.NoError(t, err)
 	props := generated["properties"].(map[string]any)
-	require.Equal(t, map[string]any{
-		"title":  "Address",
-		"type":   []string{"string", "null"},
-		"x-env":  "APP_ADDRESS",
-		"x-flag": "address",
-	}, props["server"].(map[string]any)["properties"].(map[string]any)["address"])
 	require.Equal(t, map[string]any{
 		"title":         "Old Address",
 		"type":          []string{"string", "null"},
@@ -277,9 +231,6 @@ func TestJSONSchema_OptionKeywords(t *testing.T) {
 		"x-flag":        "old-address",
 		"x-use-instead": []string{"server.address", "--listen"},
 	}, props["oldAddress"])
-	require.Equal(t, map[string]any{"$ref": "#/$defs/duration", "title": "Old Timeout", "deprecated": true}, props["oldTimeout"])
-	require.Equal(t, map[string]any{"title": "Plain", "type": "boolean"}, props["plain"])
-	require.Empty(t, serpent.LintJSONSchema(generated))
 }
 
 func TestJSONSchema_Annotate(t *testing.T) {

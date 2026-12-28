@@ -4,7 +4,6 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 )
@@ -125,13 +124,8 @@ func (b *schemaBuilder) ref(name string) map[string]any {
 }
 
 func (b *schemaBuilder) defs() map[string]any {
-	names := make([]string, 0, len(b.uses))
+	defs := make(map[string]any, len(b.uses))
 	for name := range b.uses {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	defs := make(map[string]any, len(names))
-	for _, name := range names {
 		defs[name] = schemaDefFactories[name]()
 	}
 	return defs

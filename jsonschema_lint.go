@@ -80,12 +80,9 @@ const (
 // them (and x-* extension keywords) accepts anything.
 var schemaAnnotationKeywords = []string{"title", "description", "default", "deprecated", "examples", "$comment", "readOnly", "writeOnly"}
 
-// LintJSONSchema reports unconstrained values and objects in schema-valued
-// keywords, and local "#/$defs/<name>" references with no matching root $defs
-// entry. It does not otherwise resolve references or validate JSON Schema syntax.
-// Required checks only matter for hand-written schemas: generated option
-// schemas never emit required, because options may also be set by flag or env.
-// Input maps must be acyclic and must not be mutated during the call.
+// LintJSONSchema reports unconstrained values and objects in schema-valued keywords,
+// and local "#/$defs/<name>" references with no matching root $defs entry.
+// It does not otherwise resolve references or validate JSON Schema syntax.
 func LintJSONSchema(schema map[string]any) []SchemaIssue {
 	var issues []SchemaIssue
 	defs, _ := schema[schemaKeyDefs].(map[string]any)
