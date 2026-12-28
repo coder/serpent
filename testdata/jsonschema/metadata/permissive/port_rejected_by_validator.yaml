@@ -1,2 +1,0 @@
-# reason: arbitrary serpent.Validate functions cannot be expressed in JSON Schema.
-port: -1

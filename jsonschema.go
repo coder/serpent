@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,8 +25,11 @@ const (
 // schema with only the generated root keywords ($schema, type, properties and additionalProperties).
 type JSONSchemaOptions struct {
 	// Strict rejects unsupported types and unconstrained schemas.
-	// Empty objects are logged as warnings and do not cause an error.
+	// Empty objects are reported as warnings and do not cause an error.
 	Strict bool
+	// Warn receives non-fatal generation and lint warnings synchronously.
+	// If nil, warnings are ignored.
+	Warn func(error)
 	// Id displays as $id in schema, is where the schema can be downloaded from.
 	ID string
 	// Title is the human consumable friendly display name of the schema.
@@ -52,7 +55,7 @@ const (
 )
 
 // JSONSchema describes YAML configuration using JSON Schema Draft 2020-12.
-// Unconstrained loosely defined types produce a warning and a weaker schema unless Strict is set.
+// Unconstrained loosely defined types produce an optional warning and a weaker schema unless Strict is set.
 func (optSet OptionSet) JSONSchema(o JSONSchemaOptions) (map[string]any, error) {
 	builder := new(schemaBuilder)
 	root := schemaObject()
@@ -113,22 +116,8 @@ func (optSet OptionSet) JSONSchema(o JSONSchemaOptions) (map[string]any, error) 
 		schemaMetadata(schema, opt.Name, opt.Description)
 		schemaOptionKeywords(schema, opt)
 		if opt.Default != "" && fresh != nil {
-			if err := fresh.Set(opt.Default); err != nil {
-				return nil, fmt.Errorf("default for %q: %w", path, err)
-			}
-			doc, err := yaml.Marshal(fresh)
+			decoded, err := schemaDefault(fresh, opt.Default)
 			if err != nil {
-				return nil, fmt.Errorf("default for %q: %w", path, err)
-			}
-			var decoded any
-			if err := yaml.Unmarshal(doc, &decoded); err != nil {
-				return nil, fmt.Errorf("default for %q: %w", path, err)
-			}
-			encoded, err := json.Marshal(decoded)
-			if err != nil {
-				return nil, fmt.Errorf("default for %q: %w", path, err)
-			}
-			if err := json.Unmarshal(encoded, &decoded); err != nil {
 				return nil, fmt.Errorf("default for %q: %w", path, err)
 			}
 			schema["default"] = decoded
@@ -147,21 +136,43 @@ func (optSet OptionSet) JSONSchema(o JSONSchemaOptions) (map[string]any, error) 
 	for _, warning := range builder.warnings {
 		if o.Strict {
 			failures = append(failures, warning)
-		} else {
-			log.Print(warning)
+		} else if o.Warn != nil {
+			o.Warn(warning)
 		}
 	}
 	for _, issue := range LintJSONSchema(root) {
 		if o.Strict && issue.Kind != SchemaIssueEmptyObject {
 			failures = append(failures, issue)
-		} else {
-			log.Printf("serpent: JSON Schema: %v", issue)
+		} else if o.Warn != nil {
+			o.Warn(issue)
 		}
 	}
 	if err := errors.Join(failures...); err != nil {
 		return nil, err
 	}
 	return root, nil
+}
+
+func schemaDefault(fresh pflag.Value, def string) (any, error) {
+	if err := fresh.Set(def); err != nil {
+		return nil, err
+	}
+	doc, err := yaml.Marshal(fresh)
+	if err != nil {
+		return nil, err
+	}
+	var decoded any
+	if err := yaml.Unmarshal(doc, &decoded); err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		return nil, err
+	}
+	return decoded, nil
 }
 
 type schemaBuilder struct {
@@ -231,6 +242,12 @@ func schemaUnwrap(v pflag.Value) (pflag.Value, error) {
 }
 
 func (b *schemaBuilder) schemaValue(v pflag.Value, path string) (map[string]any, pflag.Value) {
+	typ := reflect.TypeOf(v)
+	if typ.Kind() == reflect.Pointer {
+		if name, ok := schemaDefTypes[typ.Elem()]; ok {
+			return b.ref(name), reflect.New(typ.Elem()).Interface().(pflag.Value)
+		}
+	}
 	s := map[string]any{}
 	var fresh pflag.Value
 	switch v := v.(type) {
@@ -261,38 +278,11 @@ func (b *schemaBuilder) schemaValue(v pflag.Value, path string) (map[string]any,
 		s["type"] = "array"
 		s["items"] = map[string]any{"type": "string", "enum": append([]string{}, v.Choices...)}
 		fresh = EnumArrayOf(new([]string), v.Choices...)
-	case *Duration:
-		s = b.ref(schemaDefDuration)
-		fresh = new(Duration)
-	case *HostPort:
-		s = b.ref(schemaDefHostPort)
-		fresh = new(HostPort)
-	case *URL:
-		s = b.ref(schemaDefURL)
-		fresh = new(URL)
-	case *Regexp:
-		s = b.ref(schemaDefRegexp)
-		fresh = new(Regexp)
-	case *UUID:
-		s = b.ref(schemaDefUUID)
-		fresh = new(UUID)
-	case *Email:
-		s = b.ref(schemaDefEmail)
-		fresh = new(Email)
-	case *IP:
-		s = b.ref(schemaDefIP)
-		fresh = new(IP)
-	case *CIDR:
-		s = b.ref(schemaDefCIDR)
-		fresh = new(CIDR)
-	case *Hostname:
-		s = b.ref(schemaDefHostname)
-		fresh = new(Hostname)
 	case interface{ schemaType() reflect.Type }:
 		s = b.schemaReflect(v.schemaType(), path, map[reflect.Type]bool{})
-		fresh = reflect.New(reflect.TypeOf(v).Elem()).Interface().(pflag.Value)
+		fresh = reflect.New(typ.Elem()).Interface().(pflag.Value)
 	default:
-		b.schemaWarning(path, reflect.TypeOf(v))
+		b.schemaWarning(path, typ)
 	}
 	return s, fresh
 }
@@ -307,6 +297,7 @@ func schemaNullable(s map[string]any) map[string]any {
 	if _, ok := s[schemaKeyRef]; ok {
 		return map[string]any{"anyOf": []any{s, map[string]any{"type": "null"}}}
 	}
+	s = maps.Clone(s)
 	if typ, ok := s["type"].(string); ok {
 		s["type"] = []string{typ, "null"}
 	}
@@ -357,6 +348,8 @@ func (b *schemaBuilder) schemaReflect(t reflect.Type, path string, active map[re
 		}
 		return schemaNullable(map[string]any{"type": "object", "additionalProperties": b.schemaReflect(t.Elem(), path+".*", active)})
 	case reflect.Struct:
+		// Mirror yaml.v3's field naming, exclusion and inline rules here.
+		// Recheck these rules when upgrading the YAML decoder.
 		s := schemaObject()
 		props := s["properties"].(map[string]any)
 		for i := 0; i < t.NumField(); i++ {

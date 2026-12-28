@@ -1,2 +1,0 @@
-# reason: serpent drops group keys before checking for unknown options, so a scalar group value is silently ignored.
-server: 5

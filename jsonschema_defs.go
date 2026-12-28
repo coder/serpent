@@ -97,7 +97,7 @@ var schemaDefFactories = map[string]func() map[string]any{
 	},
 }
 
-// schemaDefTypes maps Go types that appear inside Struct[T] payloads to the def
+// schemaDefTypes maps option values and Struct[T] field types to the def
 // describing their YAML form.
 var schemaDefTypes = map[reflect.Type]string{
 	reflect.TypeFor[time.Duration](): schemaDefGoDuration,

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,29 +22,25 @@ import (
 const (
 	schemaFixtureRoot = "testdata/jsonschema"
 	schemaGoldenFile  = "schema.golden.json"
-	fixtureReasonTag  = "# reason:"
 )
-
-const expectedErrorsExt = ".errors"
 
 var updateGoldenSchemas = flag.Bool("update", false, "rewrite golden JSON Schema fixtures from generator output")
 
-// fixtureCategory describes the expected verdicts for every config document
-// in a fixture subdirectory.
-type fixtureCategory struct {
-	dir            string
-	serpentAccepts bool
-	schemaAccepts  bool
-	requiresReason bool
-}
+type fixtureVerdict string
 
-var fixtureCategories = []fixtureCategory{
-	{dir: "valid", serpentAccepts: true, schemaAccepts: true},
-	{dir: "invalid", serpentAccepts: false, schemaAccepts: false},
-	// The schema is intentionally stricter than serpent's lenient parsing.
-	{dir: "divergent", serpentAccepts: true, schemaAccepts: false, requiresReason: true},
-	// serpent performs semantic checks that JSON Schema cannot express.
-	{dir: "permissive", serpentAccepts: false, schemaAccepts: true, requiresReason: true},
+const (
+	valid      fixtureVerdict = "valid"      // Both accept.
+	invalid    fixtureVerdict = "invalid"    // Both reject.
+	divergent  fixtureVerdict = "divergent"  // Only serpent accepts.
+	permissive fixtureVerdict = "permissive" // Only the schema accepts.
+)
+
+type fixture struct {
+	name    string
+	verdict fixtureVerdict
+	doc     string
+	errs    []string // Exact YAML paths when specified.
+	reason  string
 }
 
 type schemaKid struct {
@@ -65,7 +60,8 @@ type schemaStructFormats struct {
 }
 
 type schemaCase struct {
-	name string
+	name     string
+	fixtures []fixture
 	// assertFormat makes the compiled schema enforce "format" instead of
 	// treating it as an annotation.
 	assertFormat bool
@@ -89,6 +85,29 @@ func schemaCases() []schemaCase {
 					{Name: "Enabled", YAML: "enabled", Value: new(serpent.Bool)},
 				}
 			},
+			fixtures: []fixture{
+				{name: "empty_mapping", verdict: valid, doc: "{}"},
+				{name: "full", verdict: valid, doc: `name: alice
+count: 3
+ratio: 0.5
+enabled: true`},
+				{name: "name_null", verdict: valid, doc: "name:"},
+				{name: "negative_count", verdict: valid, doc: "count: -7"},
+				{name: "ratio_integer", verdict: valid, doc: "ratio: 2"},
+				{name: "count_fractional", verdict: invalid, doc: "count: 1.5", errs: []string{"count"}},
+				{name: "count_sequence", verdict: invalid, doc: "count: [1]", errs: []string{"count"}},
+				{name: "enabled_explicit_null", verdict: invalid, doc: "enabled: null", errs: []string{"enabled"}},
+				{name: "many", verdict: invalid, doc: `name: alice
+count: abc
+ratio: half
+enabled: maybe
+other: 1`, errs: []string{"count", "enabled", "other", "ratio"}},
+				{name: "enabled_empty", verdict: divergent, doc: "enabled:", reason: "Serpent distinguishes an empty value from explicit null. JSON Schema sees both as null."},
+				{name: "integer_bool", verdict: divergent, doc: "enabled: 1", reason: "strconv.ParseBool accepts 1/0."},
+				{name: "name_number", verdict: divergent, doc: "name: 123", reason: "String accepts any scalar text, including numbers."},
+				{name: "quoted_bool", verdict: divergent, doc: `enabled: "true"`, reason: "serpent parses scalar text with strconv.ParseBool, so quoted \"true\" is accepted."},
+				{name: "quoted_count", verdict: divergent, doc: `count: "3"`, reason: "serpent parses scalar text with strconv.ParseInt, so quoted numbers are accepted."},
+			},
 		},
 		{
 			name: "arrays",
@@ -97,6 +116,19 @@ func schemaCases() []schemaCase {
 					{Name: "Names", YAML: "names", Value: new(serpent.StringArray)},
 					{Name: "Levels", YAML: "levels", Value: serpent.EnumArrayOf(new([]string), "debug", "info")},
 				}
+			},
+			fixtures: []fixture{
+				{name: "levels_sequence", verdict: valid, doc: "levels: [debug, info]"},
+				{name: "names_empty", verdict: valid, doc: "names: []"},
+				{name: "names_sequence", verdict: valid, doc: "names: [alice, bob]"},
+				{name: "mappings", verdict: invalid, doc: "names: {a: b}\nlevels: {a: b}", errs: []string{"levels", "names"}},
+				{name: "levels_explicit_null", verdict: invalid, doc: "levels: ~", errs: []string{"levels"}},
+				{name: "levels_unknown_choice", verdict: invalid, doc: "levels: [trace]", errs: []string{"levels"}},
+				{name: "levels_case", verdict: divergent, doc: "levels: [DEBUG]", reason: "EnumArray matches choices case-insensitively (strings.EqualFold)."},
+				{name: "levels_csv", verdict: divergent, doc: "levels: debug,info", reason: "a scalar is parsed as CSV by EnumArray.Set."},
+				{name: "levels_empty", verdict: divergent, doc: "levels:", reason: "Serpent distinguishes an empty value from explicit null. JSON Schema sees both as null."},
+				{name: "names_csv", verdict: divergent, doc: "names: alice,bob", reason: "a scalar is parsed as CSV by StringArray.Set."},
+				{name: "names_numbers", verdict: divergent, doc: "names: [1, 2]", reason: "yaml.v3 decodes numeric scalars into []string."},
 			},
 		},
 		{
@@ -107,6 +139,12 @@ func schemaCases() []schemaCase {
 					{Name: "Level", YAML: "level", Value: serpent.EnumOf(new(string), "debug", "info", "warn")},
 				}
 			},
+			fixtures: []fixture{
+				{name: "info", verdict: valid, doc: "level: info"},
+				{name: "number", verdict: invalid, doc: "level: 5"},
+				{name: "unknown_choice", verdict: invalid, doc: "level: trace", errs: []string{"level"}},
+				{name: "uppercase", verdict: divergent, doc: "level: INFO", reason: "Enum.Set matches choices case-insensitively (strings.EqualFold)."},
+			},
 		},
 		{
 			name: "duration",
@@ -114,6 +152,29 @@ func schemaCases() []schemaCase {
 				return serpent.OptionSet{
 					{Name: "Timeout", YAML: "timeout", Value: new(serpent.Duration)},
 				}
+			},
+			fixtures: []fixture{
+				{name: "compound", verdict: valid, doc: "timeout: 1h30m"},
+				{name: "days", verdict: valid, doc: "timeout: 2d"},
+				{name: "fractional", verdict: valid, doc: "timeout: 1.5h"},
+				{name: "fractional_seconds", verdict: valid, doc: "timeout: 1.5s"},
+				{name: "leading_dot", verdict: valid, doc: "timeout: .5s"},
+				{name: "negative_zero", verdict: valid, doc: "timeout: -0"},
+				{name: "seconds", verdict: valid, doc: "timeout: 30s"},
+				{name: "trailing_dot", verdict: valid, doc: "timeout: 1.s"},
+				{name: "weeks_days", verdict: valid, doc: "timeout: 1w2d"},
+				{name: "zero", verdict: valid, doc: `timeout: "0"`},
+				{name: "zero_unquoted", verdict: valid, doc: "timeout: 0"},
+				{name: "bare_number", verdict: invalid, doc: "timeout: 30"},
+				{name: "empty_string", verdict: invalid, doc: `timeout: ""`},
+				{name: "word", verdict: invalid, doc: "timeout: soon", errs: []string{"timeout"}},
+				{name: "greek_mu", verdict: divergent, doc: "timeout: 5μs", reason: "str2duration accepts μs (U+03BC); the schema pattern omits microsecond units."},
+				{name: "micro_ascii", verdict: divergent, doc: "timeout: 5us", reason: "str2duration accepts us; the schema pattern omits microsecond units."},
+				{name: "micro_sign", verdict: divergent, doc: "timeout: 5µs", reason: "str2duration accepts µs (U+00B5); the schema pattern omits microsecond units."},
+				{name: "negative", verdict: divergent, doc: "timeout: -5m", reason: "time.ParseDuration accepts a sign; the schema pattern does not."},
+				{name: "out_of_order", verdict: divergent, doc: "timeout: 30s1m", reason: "time.ParseDuration accepts units in any order; the schema pattern requires descending order."},
+				{name: "overflow", verdict: permissive, doc: "timeout: 99999999999999999999h", reason: "the schema pattern cannot bound magnitude; this overflows int64 nanoseconds."},
+				{name: "zero_float", verdict: permissive, doc: "timeout: 0.0", reason: "JSON Schema treats 0.0 as the integer 0, but serpent receives the text \"0.0\", which has no unit."},
 			},
 		},
 		{
@@ -125,6 +186,19 @@ func schemaCases() []schemaCase {
 					{Name: "Listen", YAML: "listen", Value: new(serpent.HostPort)},
 					{Name: "Filter", YAML: "filter", Value: new(serpent.Regexp)},
 				}
+			},
+			fixtures: []fixture{
+				{name: "all", verdict: valid, doc: "endpoint: https://example.com/api\nlisten: 127.0.0.1:8080\nfilter: \"^foo.*$\""},
+				{name: "go_inline_flags", verdict: valid, doc: `filter: "(?i)^admins$"`},
+				{name: "ipv6", verdict: valid, doc: `listen: "[::1]:443"`},
+				{name: "nulls", verdict: valid, doc: "endpoint:\nfilter:"},
+				{name: "relative_url", verdict: valid, doc: "endpoint: /relative/path"},
+				{name: "listen_bare_ipv6", verdict: invalid, doc: `listen: "::1:80"`, errs: []string{"listen"}},
+				{name: "listen_empty", verdict: invalid, doc: `listen: ""`, errs: []string{"listen"}},
+				{name: "listen_missing_port", verdict: invalid, doc: "listen: localhost", errs: []string{"listen"}},
+				{name: "listen_number", verdict: invalid, doc: "listen: 8080", errs: []string{"listen"}},
+				{name: "bad_regexp", verdict: permissive, doc: `filter: "("`, reason: "JSON Schema cannot check that a string is a valid RE2 expression."},
+				{name: "bad_url", verdict: permissive, doc: `endpoint: "http://example.com/%zz"`, reason: "url.Parse rejects invalid percent-escapes; JSON Schema format is annotation-only."},
 			},
 		},
 		{
@@ -145,6 +219,22 @@ func schemaCases() []schemaCase {
 					{Name: "Host", YAML: "host", Value: new(serpent.Hostname)},
 				}
 			},
+			fixtures: []fixture{
+				{name: "all", verdict: valid, doc: `id: 123e4567-e89b-12d3-a456-426614174000
+contact: admin@example.com
+bind: 10.0.0.1
+network: 10.0.0.0/8
+host: coder.example.com`},
+				{name: "ipv6", verdict: valid, doc: "bind: \"::1\"\nnetwork: \"fd00::/8\""},
+				{name: "single_label", verdict: valid, doc: "host: localhost"},
+				{name: "uuid_uppercase", verdict: valid, doc: "id: 123E4567-E89B-12D3-A456-426614174000"},
+				{name: "malformed_formats", verdict: invalid, doc: `id: 123e4567e89b12d3a456426614174000
+contact: not-an-email
+bind: 256.0.0.1
+network: 10.0.0.0/33
+host: -bad.example.com`, errs: []string{"bind", "contact", "host", "id", "network"}},
+				{name: "noncanonical", verdict: invalid, doc: "bind: 01.2.3.4\nnetwork: 10.0.0.0\nhost: example.com.", errs: []string{"bind", "host", "network"}},
+			},
 		},
 		{
 			name:         "structformats",
@@ -157,6 +247,29 @@ func schemaCases() []schemaCase {
 					{Name: "Config", YAML: "config", Value: new(serpent.Struct[schemaStructFormats])},
 				}
 			},
+			fixtures: []fixture{
+				{name: "all", verdict: valid, doc: `config:
+  timeout: 5s
+  interval: 2d
+  at: 2026-11-17T10:00:00Z
+  network: 10.0.0.0/8
+  addr: 10.0.0.1
+  endpoint: https://example.com
+  id: 123e4567-e89b-12d3-a456-426614174000
+  host: example.com`},
+				{name: "interval_days", verdict: valid, doc: "config:\n  interval: 2d"},
+				{name: "nulls", verdict: valid, doc: `config:
+  network:
+  addr:
+  endpoint:`},
+				{name: "zero_durations", verdict: valid, doc: "config:\n  timeout: \"0\"\n  interval: 0"},
+				{name: "id_word", verdict: invalid, doc: "config:\n  id: nope"},
+				{name: "interval_word", verdict: invalid, doc: "config:\n  interval: soon"},
+				{name: "network_missing_bits", verdict: invalid, doc: "config:\n  network: 10.0.0.0"},
+				{name: "timeout_days", verdict: invalid, doc: "config:\n  timeout: 2d"},
+				{name: "timeout_integer", verdict: invalid, doc: "config:\n  timeout: 0"},
+				{name: "addr_empty", verdict: divergent, doc: "config:\n  addr: \"\"", reason: "netip.Addr.UnmarshalText accepts \"\" as the zero address; the ip def requires an address."},
+			},
 		},
 		{
 			name: "struct",
@@ -164,6 +277,18 @@ func schemaCases() []schemaCase {
 				return serpent.OptionSet{
 					{Name: "Kids", YAML: "kids", Value: new(serpent.Struct[[]schemaKid])},
 				}
+			},
+			fixtures: []fixture{
+				{name: "empty_list", verdict: valid, doc: "kids: []"},
+				{name: "kids", verdict: valid, doc: `kids:
+  - name: jill
+    age: 12
+  - name: jack
+    age: 13`},
+				{name: "age_not_integer", verdict: invalid, doc: "kids:\n  - name: jill\n    age: old", errs: []string{"kids"}},
+				{name: "age_quoted", verdict: invalid, doc: "kids:\n  - name: jill\n    age: \"12\"", errs: []string{"kids"}},
+				{name: "scalar_becomes_empty", verdict: divergent, doc: "kids: notalist", reason: "Struct.UnmarshalYAML treats any node without children (including a scalar) as an empty slice."},
+				{name: "unknown_field", verdict: divergent, doc: "kids:\n  - name: jill\n    pet: dog", reason: "yaml.v3 decodes structs non-strictly and ignores unknown fields."},
 			},
 		},
 		{
@@ -176,6 +301,25 @@ func schemaCases() []schemaCase {
 					{Name: "Address", YAML: "address", Group: server, Value: new(serpent.String)},
 					{Name: "Cert File", YAML: "certFile", Group: tls, Value: new(serpent.String)},
 				}
+			},
+			fixtures: []fixture{
+				{name: "empty_group", verdict: valid, doc: "server: {}"},
+				{name: "nested", verdict: valid, doc: `verbose: true
+server:
+  address: ":8080"
+  tls:
+    certFile: /etc/cert.pem`},
+				{name: "many_nested", verdict: invalid, doc: `verbose: maybe
+server:
+  address: [x]
+  bogus: 1
+  tls:
+    certFile: {a: b}
+    nope: true
+extra: 1`, errs: []string{"extra", "server.address", "server.bogus", "server.tls.certFile", "server.tls.nope", "verbose"}},
+				{name: "option_at_root", verdict: invalid, doc: `address: ":8080"`},
+				{name: "group_null", verdict: divergent, doc: "server:", reason: "serpent drops group keys before checking for unknown options, so a null group value is silently ignored."},
+				{name: "group_scalar", verdict: divergent, doc: "server: 5", reason: "serpent drops group keys before checking for unknown options, so a scalar group value is silently ignored."},
 			},
 		},
 		{
@@ -202,38 +346,15 @@ func schemaCases() []schemaCase {
 					{Name: "Flag Only", Flag: "flag-only", Value: new(serpent.String)},
 				}
 			},
+			fixtures: []fixture{
+				{name: "all", verdict: valid, doc: `{"port": 9000, "oldPort": 1, "secretMode": false, "tags": ["x"]}`},
+				{name: "port", verdict: valid, doc: "port: 8080"},
+				{name: "bad_port_and_flag", verdict: invalid, doc: "port: abc\nflag-only: x", errs: []string{"flag-only", "port"}},
+				{name: "port_quoted", verdict: invalid, doc: `port: "8080"`, errs: []string{"port"}},
+				{name: "port_rejected_by_validator", verdict: permissive, doc: "port: -1", reason: "arbitrary serpent.Validate functions cannot be expressed in JSON Schema."},
+			},
 		},
 	}
-}
-
-type fixtureDoc struct {
-	path     string
-	category fixtureCategory
-	content  []byte
-}
-
-func loadFixtureDocs(t *testing.T, caseName string) []fixtureDoc {
-	t.Helper()
-	var docs []fixtureDoc
-	for _, cat := range fixtureCategories {
-		dir := filepath.Join(schemaFixtureRoot, caseName, cat.dir)
-		entries, err := os.ReadDir(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		require.NoError(t, err)
-		for _, e := range entries {
-			ext := filepath.Ext(e.Name())
-			if e.IsDir() || (ext != ".yaml" && ext != ".json") {
-				continue
-			}
-			path := filepath.Join(dir, e.Name())
-			content, err := os.ReadFile(path)
-			require.NoError(t, err)
-			docs = append(docs, fixtureDoc{path: path, category: cat, content: content})
-		}
-	}
-	return docs
 }
 
 // loadWithSerpent applies a config document the same way Invocation.run does
@@ -245,69 +366,6 @@ func loadWithSerpent(opts serpent.OptionSet, doc []byte) error {
 		return err
 	}
 	return opts.UnmarshalYAML(&n)
-}
-
-func TestJSONSchemaFixtures_Layout(t *testing.T) {
-	t.Parallel()
-
-	var caseNames []string
-	for _, tc := range schemaCases() {
-		caseNames = append(caseNames, tc.name)
-	}
-
-	entries, err := os.ReadDir(schemaFixtureRoot)
-	require.NoError(t, err)
-	for _, e := range entries {
-		if e.IsDir() {
-			require.Contains(t, caseNames, e.Name(), "fixture directory has no matching schema case")
-		}
-	}
-
-	for _, tc := range schemaCases() {
-		docs := loadFixtureDocs(t, tc.name)
-		require.True(t, slices.ContainsFunc(docs, func(d fixtureDoc) bool { return d.category.dir == "valid" }),
-			"case %q needs at least one valid fixture", tc.name)
-		require.True(t, slices.ContainsFunc(docs, func(d fixtureDoc) bool { return d.category.dir == "invalid" }),
-			"case %q needs at least one invalid fixture", tc.name)
-		for _, d := range docs {
-			if d.category.requiresReason {
-				require.True(t, bytes.HasPrefix(d.content, []byte(fixtureReasonTag)),
-					"%s must start with %q explaining the divergence", d.path, fixtureReasonTag)
-			}
-		}
-	}
-}
-
-func TestJSONSchemaFixtures_NoOrphanExpectedErrors(t *testing.T) {
-	t.Parallel()
-	sidecars, err := filepath.Glob(filepath.Join(schemaFixtureRoot, "*", "*", "*"+expectedErrorsExt))
-	require.NoError(t, err)
-	for _, sc := range sidecars {
-		_, err := os.Stat(strings.TrimSuffix(sc, expectedErrorsExt))
-		require.NoError(t, err, "%s has no matching fixture", sc)
-		require.Equal(t, "invalid", filepath.Base(filepath.Dir(sc)), "%s must live in invalid/", sc)
-	}
-}
-
-func expectedErrorPaths(t *testing.T, d fixtureDoc) []string {
-	t.Helper()
-	content, err := os.ReadFile(d.path + expectedErrorsExt)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	require.NoError(t, err)
-	paths := strings.Fields(string(content))
-	require.NotEmpty(t, paths, "empty diagnostic expectations: %s", d.path)
-	return sortedUnique(paths)
-}
-
-// A missing sidecar leaves rejection mandatory but does not constrain diagnostics.
-func expectedErrorPathsForInvalid(t *testing.T, d fixtureDoc) []string {
-	t.Helper()
-	if d.category.dir != "invalid" {
-		return nil
-	}
-	return expectedErrorPaths(t, d)
 }
 
 func sortedUnique(ss []string) []string {
@@ -337,20 +395,32 @@ func TestJSONSchemaFixtures_SerpentVerdict(t *testing.T) {
 	for _, tc := range schemaCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			for _, d := range loadFixtureDocs(t, tc.name) {
-				t.Run(strings.TrimPrefix(d.path, schemaFixtureRoot+"/"), func(t *testing.T) {
+			var hasValid, hasInvalid bool
+			for _, d := range tc.fixtures {
+				switch d.verdict {
+				case valid:
+					hasValid = true
+				case invalid:
+					hasInvalid = true
+				case divergent, permissive:
+					require.NotEmpty(t, d.reason, d.name)
+				default:
+					t.Fatalf("unknown verdict %q for %s", d.verdict, d.name)
+				}
+				t.Run(string(d.verdict)+"/"+d.name, func(t *testing.T) {
 					t.Parallel()
-					err := loadWithSerpent(tc.options(), d.content)
-					if d.category.serpentAccepts {
-						require.NoError(t, err, "serpent should accept this document")
+					err := loadWithSerpent(tc.options(), []byte(d.doc))
+					if d.verdict == valid || d.verdict == divergent {
+						require.NoError(t, err, d.reason)
 						return
 					}
-					require.Error(t, err, "serpent should reject this document")
-					if paths := expectedErrorPathsForInvalid(t, d); paths != nil {
-						require.Equal(t, paths, serpentErrorPaths(t, err), "serpent error paths")
+					require.Error(t, err, d.reason)
+					if d.errs != nil {
+						require.Equal(t, d.errs, serpentErrorPaths(t, err))
 					}
 				})
 			}
+			require.True(t, hasValid && hasInvalid, "need valid and invalid documents")
 		})
 	}
 }

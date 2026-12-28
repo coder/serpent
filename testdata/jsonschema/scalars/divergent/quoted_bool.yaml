@@ -1,2 +1,0 @@
-# reason: serpent parses scalar text with strconv.ParseBool, so quoted "true" is accepted.
-enabled: "true"

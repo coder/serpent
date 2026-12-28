@@ -1,2 +1,0 @@
-# reason: a scalar is parsed as CSV by EnumArray.Set.
-levels: debug,info

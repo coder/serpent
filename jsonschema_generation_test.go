@@ -1,12 +1,10 @@
 package serpent_test
 
 import (
-	"bytes"
 	"errors"
-	"log"
+
 	"net/netip"
 	"testing"
-	"time"
 
 	"github.com/coder/serpent"
 	"github.com/spf13/pflag"
@@ -47,18 +45,6 @@ func TestJSONSchema_PreservesState(t *testing.T) {
 	require.Equal(t, []string{"debug", "info"}, opts[1].Value.(*serpent.Enum).Choices)
 }
 
-func TestJSONSchema_Regexp(t *testing.T) {
-	t.Parallel()
-	opts := serpent.OptionSet{{YAML: "filter", Value: new(serpent.Regexp)}}
-	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{})
-	require.NoError(t, err)
-	filter := generated["properties"].(map[string]any)["filter"].(map[string]any)
-	require.Equal(t, "#/$defs/goRegexp", filter["$ref"])
-	def := generated["$defs"].(map[string]any)["goRegexp"].(map[string]any)
-	require.NotContains(t, def, "format")
-	require.Equal(t, []string{"string", "null"}, def["type"])
-}
-
 func TestJSONSchema_Defs(t *testing.T) {
 	t.Parallel()
 	t.Run("absent when unused", func(t *testing.T) {
@@ -66,19 +52,6 @@ func TestJSONSchema_Defs(t *testing.T) {
 		generated, err := (serpent.OptionSet{{YAML: "name", Value: new(serpent.String)}}).JSONSchema(serpent.JSONSchemaOptions{})
 		require.NoError(t, err)
 		require.NotContains(t, generated, "$defs")
-	})
-	t.Run("only used defs", func(t *testing.T) {
-		t.Parallel()
-		opts := serpent.OptionSet{
-			{YAML: "a", Value: new(serpent.Duration)},
-			{YAML: "b", Value: new(serpent.Duration)},
-			{YAML: "c", Value: new(serpent.HostPort)},
-		}
-		generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{})
-		require.NoError(t, err)
-		require.Len(t, generated["$defs"], 2)
-		require.Contains(t, generated["$defs"], "duration")
-		require.Contains(t, generated["$defs"], "hostPort")
 	})
 	t.Run("ref keeps metadata", func(t *testing.T) {
 		t.Parallel()
@@ -106,25 +79,19 @@ func TestJSONSchema_Defs(t *testing.T) {
 	})
 }
 
-func TestJSONSchema_StructFieldDefs(t *testing.T) {
+func TestJSONSchema_NonPointerPrefix(t *testing.T) {
 	t.Parallel()
-	type Config struct {
-		Timeout  time.Duration    `yaml:"timeout"`
-		Interval serpent.Duration `yaml:"interval"`
-		Network  netip.Prefix     `yaml:"network"`
-		At       time.Time        `yaml:"at"`
-		Addr     *netip.Addr      `yaml:"addr"`
-	}
-	generated, err := (serpent.OptionSet{{YAML: "config", Value: new(serpent.Struct[Config])}}).JSONSchema(serpent.JSONSchemaOptions{Strict: true})
+	opts := serpent.OptionSet{{YAML: "network", Value: new(serpent.Struct[netip.Prefix])}}
+	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{Strict: true})
 	require.NoError(t, err)
-	props := generated["properties"].(map[string]any)["config"].(map[string]any)["properties"].(map[string]any)
-	require.Equal(t, map[string]any{"$ref": "#/$defs/goDuration"}, props["timeout"])
-	require.Equal(t, map[string]any{"$ref": "#/$defs/duration"}, props["interval"])
-	require.Equal(t, map[string]any{"$ref": "#/$defs/cidr"}, props["network"])
-	require.Equal(t, map[string]any{"$ref": "#/$defs/dateTime"}, props["at"])
-	require.Equal(t, map[string]any{"anyOf": []any{map[string]any{"$ref": "#/$defs/ip"}, map[string]any{"type": "null"}}}, props["addr"])
-	require.Empty(t, serpent.LintJSONSchema(generated))
+	require.Equal(t, map[string]any{"$ref": "#/$defs/cidr"}, generated["properties"].(map[string]any)["network"])
 }
+
+type nonPointerValue struct{}
+
+func (nonPointerValue) Set(string) error { panic("unsupported Set executed") }
+func (nonPointerValue) Type() string     { return "unknown" }
+func (nonPointerValue) String() string   { return "" }
 
 type schemaWrapper struct{ value pflag.Value }
 
@@ -165,22 +132,25 @@ func TestJSONSchema_InvalidDefinitions(t *testing.T) {
 }
 
 func TestJSONSchema_UnsupportedWarnings(t *testing.T) {
-	var warnings bytes.Buffer
-	writer := log.Writer()
-	log.SetOutput(&warnings)
-	defer log.SetOutput(writer)
+	t.Parallel()
+	var warnings []error
+	warn := func(err error) { warnings = append(warnings, err) }
+
 	type Recursive struct {
 		Next *Recursive `yaml:"next"`
 	}
 	opts := serpent.OptionSet{
+		{YAML: "nonpointer", Value: nonPointerValue{}, Default: "unused"},
 		{Name: "Custom", YAML: "custom", Default: "unused", Value: new(schemaUnknown)},
 		{YAML: "recursive", Value: new(serpent.Struct[Recursive])},
 	}
-	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{})
+	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{Warn: warn})
 	require.NoError(t, err)
-	require.Contains(t, warnings.String(), "custom")
-	require.Contains(t, warnings.String(), "schemaUnknown")
-	require.Contains(t, warnings.String(), "recursive.next")
+	messages := errors.Join(warnings...).Error()
+	require.Contains(t, messages, "nonpointer")
+	require.Contains(t, messages, "custom")
+	require.Contains(t, messages, "schemaUnknown")
+	require.Contains(t, messages, "recursive.next")
 	props := generated["properties"].(map[string]any)
 	require.Equal(t, map[string]any{"title": "Custom"}, props["custom"])
 }
@@ -229,15 +199,15 @@ func TestJSONSchemaStrict_Unsupported(t *testing.T) {
 }
 
 func TestJSONSchemaStrict_EmptyObject(t *testing.T) {
-	var warnings bytes.Buffer
-	writer := log.Writer()
-	log.SetOutput(&warnings)
-	defer log.SetOutput(writer)
+	t.Parallel()
+	var warnings []error
+	warn := func(err error) { warnings = append(warnings, err) }
+
 	opts := serpent.OptionSet{{YAML: "empty", Value: new(serpent.Struct[struct{}])}}
-	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{Strict: true})
+	generated, err := opts.JSONSchema(serpent.JSONSchemaOptions{Strict: true, Warn: warn})
 	require.NoError(t, err)
 	require.Equal(t, []serpent.SchemaIssue{{Path: "/properties/empty", Kind: serpent.SchemaIssueEmptyObject}}, serpent.LintJSONSchema(generated))
-	require.Contains(t, warnings.String(), `empty object at "/properties/empty"`)
+	require.Equal(t, []error{serpent.SchemaIssue{Path: "/properties/empty", Kind: serpent.SchemaIssueEmptyObject}}, warnings)
 }
 
 func TestJSONSchema_RootMetadata(t *testing.T) {

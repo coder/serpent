@@ -1,2 +1,0 @@
-# reason: time.ParseDuration accepts units in any order; the schema pattern requires descending order.
-timeout: 30s1m
