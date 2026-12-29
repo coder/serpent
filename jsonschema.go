@@ -1,6 +1,7 @@
 package serpent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -148,6 +149,24 @@ func (optSet OptionSet) JSONSchema(o JSONSchemaOptions) (map[string]any, error) 
 		return nil, err
 	}
 	return root, nil
+}
+
+// MarshalJSONSchema returns the JSONSchema document as indented JSON with a
+// trailing newline. Object keys are sorted and HTML characters are not
+// escaped, so the output is stable and suitable for committing or publishing.
+func (optSet OptionSet) MarshalJSONSchema(o JSONSchemaOptions) ([]byte, error) {
+	schema, err := optSet.JSONSchema(o)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(schema); err != nil {
+		return nil, fmt.Errorf("encode JSON Schema: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 func schemaDefault(fresh pflag.Value, def string) (any, error) {

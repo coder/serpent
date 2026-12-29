@@ -46,7 +46,9 @@ func TestJSONSchema_Golden(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, schema, strict)
 			require.Empty(t, serpent.LintJSONSchema(strict))
-			got := marshalSchemaForGolden(t, schema)
+			got, err := tc.options().MarshalJSONSchema(serpent.JSONSchemaOptions{})
+			require.NoError(t, err)
+			require.Equal(t, marshalSchemaForGolden(t, schema), got)
 
 			if *updateGoldenSchemas {
 				require.NoError(t, os.WriteFile(goldenSchemaPath(tc.name), got, 0o600))

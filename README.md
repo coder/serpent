@@ -95,6 +95,23 @@ type Option struct {
 And is used by each [Command](https://pkg.go.dev/github.com/coder/serpent#Command) when
 passed as an array to the `Options` field.
 
+### JSON Schema
+
+`OptionSet.JSONSchema` describes the options that have a `YAML` key as a JSONSchema ([Draft 2020-12](https://json-schema.org/draft/2020-12)) for the YAML config file. Editors and CI can use it to validate config files. `OptionSet.MarshalJSONSchema` returns the same schema as stable, indented JSON that you can commit or publish:
+
+```go
+schema, err := opts.MarshalJSONSchema(serpent.JSONSchemaOptions{
+	Strict: true,
+	ID:     "https://example.com/schema/config.json",
+	Title:  "Example Configuration",
+})
+```
+
+- `Strict` returns an error when an option's type can't be described precisely. Without it, `Warn` receives those findings, and the schema accepts any value for that option.
+- `Include` filters options, for example to leave out hidden ones. `Annotate` can add, change, or delete keywords on each option's schema.
+- Each option also carries `x-env` and `x-flag` annotations. Options with `UseInstead` are marked `deprecated`, and `x-use-instead` lists each replacement's YAML path or flag.
+- `LintJSONSchema` reports unconstrained values and dangling `$ref`s in any schema.
+
 ## Comparison with Cobra
 
 Here is a comparison of the `help` output between a simple `echo` command in Cobra and Serpent.
