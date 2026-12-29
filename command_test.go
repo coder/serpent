@@ -1132,3 +1132,36 @@ func TestCommand_DefaultFn(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandOptionDescriptionAllowsNonEnglishAndFreeform(t *testing.T) {
+	t.Parallel()
+
+	descriptions := []string{
+		"输出文件路径。",
+		"出力ファイルパス",
+		"مسار ملف الإخراج",
+		"lowercase description without period",
+	}
+
+	for _, desc := range descriptions {
+		var val string
+		cmd := &serpent.Command{
+			Use: "test",
+			Options: serpent.OptionSet{
+				{
+					Name:        "opt",
+					Flag:        "opt",
+					Description: desc,
+					Value:       serpent.StringOf(&val),
+				},
+			},
+			Handler: func(i *serpent.Invocation) error {
+				return nil
+			},
+		}
+
+		err := cmd.Invoke("--opt", "hello").Run()
+		require.NoError(t, err, "description %q should be accepted", desc)
+		require.Equal(t, "hello", val)
+	}
+}
